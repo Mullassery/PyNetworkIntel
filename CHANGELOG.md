@@ -9,6 +9,14 @@ messages - they are not a full feature-by-feature history, since no
 changelog was kept at the time. Nothing here is fabricated beyond what the
 git history itself verifies.
 
+## [1.9.1] - 2026-12-09
+
+### Fixed
+
+- The 1.9.0 wheel on PyPI was built before `pynetworkintel.integrations` was added
+  to the packaged modules, so `import pynetworkintel` failed with
+  `ModuleNotFoundError`. 1.9.1 is the same code with that subpackage included.
+
 ## [1.8.0] - 2026-10-19
 
 ### Added
