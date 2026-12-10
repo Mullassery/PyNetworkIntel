@@ -122,7 +122,7 @@ git history itself verifies.
   bounds (`pytest<9.0`, `black<25.0`) made it impossible to install a
   patched version.
 - `examples/dashboard_demo.py` hardcoded the original author's local
-  absolute path (`sys.path.insert(0, '/Users/georgimullassery/...')`),
+  absolute path (`sys.path.insert(0, '/Users/<user>/...')`),
   breaking the example for every other clone of the repo. Removed; the
   package works correctly when installed normally. Verified by running the
   script end-to-end after the fix (previously it raised `NameError`/relied

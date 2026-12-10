@@ -1,6 +1,6 @@
 # Production Readiness Assessment: PyNetworkIntel
 
-**Repository:** /Users/georgimullassery/Desktop/Projects/PyNetworkIntel
+**Repository:** https://github.com/Mullassery/PyNetworkIntel
 **Assessment Date:** 2026-10-27T06:21:16Z
 **Assessment Type:** Read-only audit (no source code modifications)
 

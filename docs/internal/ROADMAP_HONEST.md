@@ -50,7 +50,7 @@ added 3 tests) after the change, unless noted otherwise.
   mechanical, no behavior change possible; verified with full test suite
   before/after.
 - **`examples/dashboard_demo.py`** hardcoded the original author's local
-  absolute path (`sys.path.insert(0, '/Users/georgimullassery/...')`),
+  absolute path (`sys.path.insert(0, '/Users/<user>/...')`),
   which breaks the example on every other machine. Removed; verified the
   script runs without error after the fix.
 - **`examples/mcp_pynetworkintel.py`** deleted: it imported

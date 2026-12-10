@@ -2,7 +2,7 @@
 PyNetworkIntel CLI Stats Dashboard - Feature Summary
 ================================================================================
 
-PROJECT LOCATION: /Users/georgimullassery/PyNetworkIntel
+PROJECT LOCATION: https://github.com/Mullassery/PyNetworkIntel
 
 ================================================================================
 WHAT WAS BUILT

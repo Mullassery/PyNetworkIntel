@@ -1,7 +1,7 @@
 # Security Vulnerability Audit - PyNetworkIntel
 
 **Audit Date:** 2026-10-27
-**Repository:** /Users/georgimullassery/Desktop/Projects/PyNetworkIntel
+**Repository:** https://github.com/Mullassery/PyNetworkIntel
 **Total Findings:** 4
 
 ## Summary
