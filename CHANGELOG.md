@@ -21,12 +21,38 @@ git history itself verifies.
   ranges are not (10/8 used to be flagged while 172.16/12 and 192.168/16 were not).
 
 ### Added
+- `kubernetes.RBACAnalyzer.find_overprivileged_service_accounts()` is implemented (it was
+  a stub returning `[]`): service accounts bound to high/critical Roles or ClusterRoles,
+  with a `min_risk_level` threshold.
+- All `kubernetes/` classes take `config_path`, `context` and `api_client`, and fall back
+  to in-cluster service-account config when no kubeconfig is available.
 - `iot` extra (`paho-mqtt`): `discover_mqtt_brokers` reports `anonymous_access`,
   `connack_code` and `broker_version` per broker.
 - `iot.ProtocolAnalyzer` knows DNP3 and EtherNet/IP; analyzers accept `IoTDevice`
   objects from discovery as well as dicts.
 
 ### Fixed
+- `kubernetes.RBACAnalyzer`, `NetworkPolicyAnalyzer` and `ContainerSecurityAnalyzer` never
+  loaded a kubeconfig, so against a real cluster they returned `[]` unless a
+  `KubernetesDiscovery` had already loaded the global config in the same process.
+- `kubernetes.NetworkPolicyAnalyzer` read `rule.from_`/`ip_block.except_`; the client's
+  fields are `_from`/`_except`, so every policy with ingress rules raised and the analyzer
+  returned `[]`. Permissiveness now follows Kubernetes semantics: default-deny policies
+  (a policy type with no rules) were reported as "allows all", while empty-peer rules and
+  `0.0.0.0/0` ipBlocks, which really do allow everything, were not. Unset `policyTypes`
+  default as the API does; selectors with only `matchExpressions` no longer count as
+  "all pods"; skipped `kube-*` namespaces no longer inflate coverage.
+- `kubernetes.ContainerSecurityAnalyzer`: pod-level `runAsUser`/`runAsNonRoot` were
+  ignored, init containers were skipped, "writable root filesystem" was scored as
+  running as root, `registry:5000/app` counted as tagged, and the summary listed pods five
+  times and reported pods-with-issues as pods analyzed.
+- `kubernetes.RBACAnalyzer`: missing `apiGroups` scored as a wildcard; critical roles were
+  left out of `high_risk_roles`; `system:authenticated` and `cluster-admin` bindings are
+  now high risk; recommendation order is deterministic.
+- `kubernetes.KubernetesDiscovery`: `load_balancer_ip` held `loadBalancerSourceRanges`;
+  it is now `load_balancer_ingress` (status IPs/hostnames) plus
+  `load_balancer_source_ranges`. Deployments list every container image, and repeated
+  discovery no longer duplicates resources.
 - `iot.IoTVulnerabilityAnalyzer` risk could never exceed 15 on a scale whose levels start
   at 30, so every device was "low" (unauthenticated Modbus included). Risk is now the
   worst finding's CVSS x 10 plus 5 per further finding, with CVSS-aligned bands. MQTT and

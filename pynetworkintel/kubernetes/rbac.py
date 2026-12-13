@@ -3,39 +3,20 @@
 import logging
 from typing import Any
 
+from ._client import KubernetesClientMixin
+
 logger = logging.getLogger(__name__)
 
 
-class RBACAnalyzer:
+class RBACAnalyzer(KubernetesClientMixin):
     """Analyze Kubernetes RBAC policies and identify security issues."""
 
-    def __init__(self):
-        """Initialize RBAC analyzer."""
-        try:
-            from kubernetes import client
-
-            self.client = client
-            self._initialized = False
-        except ImportError:
-            self._initialized = False
-            logger.warning("Kubernetes client not installed")
-
-    def _initialize_client(self):
-        """Initialize Kubernetes RBAC client."""
-        if self._initialized:
-            return
-
-        try:
-            self.rbac_v1 = self.client.RbacAuthorizationV1Api()
-            self._initialized = True
-        except Exception as e:
-            logger.error(f"Failed to initialize RBAC client: {e}")
+    def _make_apis(self, api_client) -> None:
+        self.rbac_v1 = self.client.RbacAuthorizationV1Api(api_client)
 
     def analyze_roles(self, namespace: str | None = None) -> list[dict[str, Any]]:
         """Analyze roles and identify overprivileged roles."""
-        if not self._initialized:
-            self._initialize_client()
-        if not self._initialized:
+        if not self._connect():
             return []
 
         roles = []
@@ -66,9 +47,7 @@ class RBACAnalyzer:
 
     def analyze_cluster_roles(self) -> list[dict[str, Any]]:
         """Analyze cluster-wide roles."""
-        if not self._initialized:
-            self._initialize_client()
-        if not self._initialized:
+        if not self._connect():
             return []
 
         roles = []
@@ -94,9 +73,7 @@ class RBACAnalyzer:
 
     def analyze_role_bindings(self, namespace: str | None = None) -> list[dict[str, Any]]:
         """Analyze role bindings and identify risky assignments."""
-        if not self._initialized:
-            self._initialize_client()
-        if not self._initialized:
+        if not self._connect():
             return []
 
         bindings = []
@@ -121,8 +98,9 @@ class RBACAnalyzer:
                         "name": binding.metadata.name,
                         "namespace": binding.metadata.namespace,
                         "role": binding.role_ref.name,
+                        "role_kind": binding.role_ref.kind,
                         "subjects": subjects,
-                        "risk_level": self._assess_binding_risk(subjects),
+                        "risk_level": self._assess_binding_risk(subjects, binding.role_ref.name),
                     }
                 )
         except Exception as e:
@@ -132,9 +110,7 @@ class RBACAnalyzer:
 
     def analyze_cluster_role_bindings(self) -> list[dict[str, Any]]:
         """Analyze cluster-wide role bindings."""
-        if not self._initialized:
-            self._initialize_client()
-        if not self._initialized:
+        if not self._connect():
             return []
 
         bindings = []
@@ -153,8 +129,9 @@ class RBACAnalyzer:
                     {
                         "name": binding.metadata.name,
                         "role": binding.role_ref.name,
+                        "role_kind": binding.role_ref.kind,
                         "subjects": subjects,
-                        "risk_level": self._assess_binding_risk(subjects),
+                        "risk_level": self._assess_binding_risk(subjects, binding.role_ref.name),
                     }
                 )
         except Exception as e:
@@ -162,19 +139,76 @@ class RBACAnalyzer:
 
         return bindings
 
-    def find_overprivileged_service_accounts(self) -> list[dict[str, Any]]:
-        """Find service accounts with excessive permissions."""
-        # This would combine role analysis and binding analysis
-        # Implementation depends on gathering all roles and bindings first
-        return []
+    def find_overprivileged_service_accounts(
+        self, min_risk_level: str = "high"
+    ) -> list[dict[str, Any]]:
+        """Service accounts bound to roles at or above ``min_risk_level``.
+
+        Joins RoleBindings and ClusterRoleBindings to the Role/ClusterRole
+        they reference (scored by ``_calculate_role_risk``). One entry per
+        service account and role, worst first. This used to be a stub that
+        always returned ``[]``.
+        """
+        if not self._connect():
+            return []
+
+        order = ["low", "medium", "high", "critical"]
+        threshold = order.index(min_risk_level)
+        role_risk: dict[tuple[str, str | None, str], tuple[float, list]] = {}
+        for role in self.analyze_cluster_roles():
+            role_risk[("ClusterRole", None, role["name"])] = (
+                role["risk_score"],
+                role["permissions"],
+            )
+        for role in self.analyze_roles():
+            role_risk[("Role", role["namespace"], role["name"])] = (
+                role["risk_score"],
+                role["permissions"],
+            )
+
+        found: dict[tuple, dict[str, Any]] = {}
+        for binding in self.analyze_role_bindings() + self.analyze_cluster_role_bindings():
+            kind = binding.get("role_kind") or "ClusterRole"
+            key = (kind, binding.get("namespace") if kind == "Role" else None, binding["role"])
+            score, permissions = role_risk.get(key, (None, []))
+            if score is None:
+                continue
+            level = self._get_risk_level(score)
+            if order.index(level) < threshold:
+                continue
+            for subject in binding["subjects"]:
+                if subject.get("kind") != "ServiceAccount":
+                    continue
+                sa_ns = subject.get("namespace") or binding.get("namespace")
+                ident = (sa_ns, subject["name"], kind, binding["role"])
+                found.setdefault(
+                    ident,
+                    {
+                        "service_account": subject["name"],
+                        "namespace": sa_ns,
+                        "role": binding["role"],
+                        "role_kind": kind,
+                        "binding": binding["name"],
+                        "scope": binding.get("namespace", "cluster"),
+                        "risk_score": score,
+                        "risk_level": level,
+                        "permissions": permissions,
+                    },
+                )
+        return sorted(
+            found.values(),
+            key=lambda x: (-x["risk_score"], x["namespace"] or "", x["service_account"]),
+        )
 
     def get_rbac_summary(self) -> dict[str, Any]:
         """Get RBAC security summary."""
         roles = self.analyze_roles()
         cluster_roles = self.analyze_cluster_roles()
 
-        high_risk = sum(1 for r in roles if r.get("risk_level") == "high")
-        high_risk += sum(1 for r in cluster_roles if r.get("risk_level") == "high")
+        # "critical" roles (e.g. */*/*) used to be left out of this count.
+        high_risk = sum(
+            1 for r in roles + cluster_roles if r.get("risk_level") in ("high", "critical")
+        )
 
         return {
             "total_roles": len(roles),
@@ -195,7 +229,9 @@ class RBACAnalyzer:
 
         for rule in rules or []:
             permission = {
-                "api_groups": rule.api_groups or ["*"],
+                # Missing apiGroups is not a wildcard (non-resource URL rules
+                # have none); it used to be scored as "*".
+                "api_groups": rule.api_groups or [],
                 "resources": rule.resources or [],
                 "verbs": rule.verbs or [],
                 "resource_names": rule.resource_names or [],
@@ -265,22 +301,19 @@ class RBACAnalyzer:
                     "Restrict access to secrets - consider using sealed-secrets or external-secrets"
                 )
 
-        return list(set(recommendations))[:3]  # Return top 3 unique recommendations
+        # Top 3 unique, in a stable order (a set made this nondeterministic).
+        return list(dict.fromkeys(recommendations))[:3]
 
     @staticmethod
-    def _assess_binding_risk(subjects: list[dict]) -> str:
-        """Assess risk of role binding based on subjects."""
-        for subject in subjects:
-            # system:unauthenticated is extremely risky
-            if subject.get("name") == "system:unauthenticated":
-                return "critical"
-
-            # system:anonymous is also risky
-            if subject.get("name") == "system:anonymous":
-                return "high"
-
-            # Default service account
-            if subject.get("name") == "default":
-                return "medium"
-
+    def _assess_binding_risk(subjects: list[dict], role_name: str | None = None) -> str:
+        """Risk of a binding from who it grants to, and what it grants."""
+        names = {subject.get("name") for subject in subjects}
+        if "system:unauthenticated" in names:
+            return "critical"
+        if names & {"system:anonymous", "system:authenticated"}:
+            return "high"
+        if role_name == "cluster-admin":
+            return "high"
+        if "default" in names:
+            return "medium"
         return "low"

@@ -12,7 +12,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
-        run: pip install -e ".[dev]"
+        # The kubernetes extra lets tests/test_kubernetes_real_models.py run
+        # the analyzers over the real client's model classes.
+        run: pip install -e ".[dev,kubernetes]"
       - name: Test
         run: pytest tests/ -v
 

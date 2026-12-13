@@ -3,39 +3,35 @@
 import logging
 from typing import Any
 
+from ._client import KubernetesClientMixin
+
 logger = logging.getLogger(__name__)
 
 
-class NetworkPolicyAnalyzer:
+def _attr(obj: Any, name: str) -> Any:
+    """Read a client-model field named after a Python keyword.
+
+    The kubernetes client stores ``from``/``except`` as ``_from``/``_except``
+    (see ``attribute_map``). This module used to read ``from_``/``except_``,
+    which raised AttributeError, so every policy with ingress rules failed to
+    analyse. ``from_``/``except_`` are still accepted for duck-typed input.
+    """
+    for candidate in (name, name.lstrip("_") + "_"):
+        if hasattr(obj, candidate):
+            return getattr(obj, candidate)
+    return None
+
+
+class NetworkPolicyAnalyzer(KubernetesClientMixin):
     """Analyze Kubernetes network policies and identify gaps."""
 
-    def __init__(self):
-        """Initialize network policy analyzer."""
-        try:
-            from kubernetes import client
-
-            self.client = client
-            self._initialized = False
-        except ImportError:
-            self._initialized = False
-
-    def _initialize_client(self):
-        """Initialize Kubernetes client."""
-        if self._initialized:
-            return
-
-        try:
-            self.networking_v1 = self.client.NetworkingV1Api()
-            self.v1 = self.client.CoreV1Api()
-            self._initialized = True
-        except Exception as e:
-            logger.error(f"Failed to initialize Kubernetes client: {e}")
+    def _make_apis(self, api_client) -> None:
+        self.networking_v1 = self.client.NetworkingV1Api(api_client)
+        self.v1 = self.client.CoreV1Api(api_client)
 
     def analyze_network_policies(self, namespace: str | None = None) -> list[dict[str, Any]]:
         """Analyze network policies."""
-        if not self._initialized:
-            self._initialize_client()
-        if not self._initialized:
+        if not self._connect():
             return []
 
         policies = []
@@ -54,13 +50,18 @@ class NetworkPolicyAnalyzer:
                         "namespace": policy.metadata.namespace,
                         "name": policy.metadata.name,
                         "pod_selector": (
-                            policy.spec.pod_selector.match_labels
+                            (policy.spec.pod_selector.match_labels or {})
                             if policy.spec.pod_selector
                             else {}
                         ),
+                        "pod_selector_expressions": len(
+                            (policy.spec.pod_selector.match_expressions or [])
+                            if policy.spec.pod_selector
+                            else []
+                        ),
                         "ingress_rules": ingress_rules,
                         "egress_rules": egress_rules,
-                        "policy_types": policy.spec.policy_types or ["Ingress"],
+                        "policy_types": self._effective_policy_types(policy.spec),
                     }
                 )
         except Exception as e:
@@ -70,9 +71,7 @@ class NetworkPolicyAnalyzer:
 
     def find_namespaces_without_policies(self) -> list[dict[str, Any]]:
         """Find namespaces without network policies."""
-        if not self._initialized:
-            self._initialize_client()
-        if not self._initialized:
+        if not self._connect():
             return []
 
         vulnerable_namespaces = []
@@ -104,9 +103,7 @@ class NetworkPolicyAnalyzer:
 
     def find_overly_permissive_policies(self) -> list[dict[str, Any]]:
         """Find network policies that are overly permissive."""
-        if not self._initialized:
-            self._initialize_client()
-        if not self._initialized:
+        if not self._connect():
             return []
 
         permissive_policies = []
@@ -114,18 +111,27 @@ class NetworkPolicyAnalyzer:
             policies = self.analyze_network_policies()
 
             for policy in policies:
+                # Kubernetes semantics: a policy type with *no* rules denies
+                # that direction (the default-deny pattern), and an empty
+                # podSelector just means "every pod in the namespace". The
+                # old check reported default-deny as "allows all" and never
+                # looked at the rules that really do allow everything.
                 issues = []
-
-                # Check for empty pod selector (matches all pods)
-                if not policy.get("pod_selector"):
-                    issues.append("Policy selector matches all pods")
-
-                # Check for empty ingress/egress rules (allow all)
-                if not policy.get("ingress_rules"):
-                    issues.append("Policy allows all ingress")
-
-                if "Egress" in policy.get("policy_types", []) and not policy.get("egress_rules"):
-                    issues.append("Policy allows all egress")
+                types_ = policy.get("policy_types", [])
+                if "Ingress" in types_ and any(
+                    self._rule_allows_all(rule, "from") for rule in policy.get("ingress_rules", [])
+                ):
+                    issues.append("Policy allows ingress from any source")
+                if "Egress" in types_ and any(
+                    self._rule_allows_all(rule, "to") for rule in policy.get("egress_rules", [])
+                ):
+                    issues.append("Policy allows egress to any destination")
+                if (
+                    issues
+                    and not policy.get("pod_selector")
+                    and not policy.get("pod_selector_expressions")
+                ):
+                    issues.append("Applies to every pod in the namespace")
 
                 if issues:
                     permissive_policies.append(
@@ -143,9 +149,7 @@ class NetworkPolicyAnalyzer:
 
     def get_network_policy_coverage(self) -> dict[str, Any]:
         """Get network policy coverage summary."""
-        if not self._initialized:
-            self._initialize_client()
-        if not self._initialized:
+        if not self._connect():
             return {}
 
         try:
@@ -153,7 +157,13 @@ class NetworkPolicyAnalyzer:
             unprotected = self.find_namespaces_without_policies()
             permissive = self.find_overly_permissive_policies()
 
-            total_namespaces = len(list(self.v1.list_namespace().items))
+            # kube-* namespaces are not evaluated, so they must not count as
+            # "protected" either (they used to inflate coverage).
+            total_namespaces = sum(
+                1
+                for ns in self.v1.list_namespace().items
+                if not ns.metadata.name.startswith("kube-")
+            )
             protected_namespaces = total_namespaces - len(unprotected)
 
             return {
@@ -176,6 +186,27 @@ class NetworkPolicyAnalyzer:
             return {}
 
     @staticmethod
+    def _effective_policy_types(spec) -> list[str]:
+        """``spec.policyTypes``, or the API's default when it is unset:
+        Ingress always, plus Egress when the policy has egress rules."""
+        if spec.policy_types:
+            return list(spec.policy_types)
+        return ["Ingress", "Egress"] if spec.egress else ["Ingress"]
+
+    @staticmethod
+    def _rule_allows_all(rule: dict[str, Any], peers_key: str) -> bool:
+        """A rule with no peers (any source/destination) or a /0 ipBlock."""
+        peers = rule.get(peers_key) or []
+        if not peers:
+            return True
+        return any(
+            peer.get("type") == "ip_block"
+            and peer.get("cidr") in ("0.0.0.0/0", "::/0")
+            and not peer.get("except")
+            for peer in peers
+        )
+
+    @staticmethod
     def _extract_ingress_rules(ingress_rules) -> list[dict[str, Any]]:
         """Extract ingress rules."""
         rules = []
@@ -187,7 +218,7 @@ class NetworkPolicyAnalyzer:
             }
 
             # Extract 'from' selectors
-            for from_selector in rule.from_ or []:
+            for from_selector in _attr(rule, "_from") or []:
                 if from_selector.pod_selector:
                     rule_data["from"].append(
                         {
@@ -207,7 +238,7 @@ class NetworkPolicyAnalyzer:
                         {
                             "type": "ip_block",
                             "cidr": from_selector.ip_block.cidr,
-                            "except": from_selector.ip_block.except_ or [],
+                            "except": _attr(from_selector.ip_block, "_except") or [],
                         }
                     )
 
@@ -256,7 +287,7 @@ class NetworkPolicyAnalyzer:
                         {
                             "type": "ip_block",
                             "cidr": to_selector.ip_block.cidr,
-                            "except": to_selector.ip_block.except_ or [],
+                            "except": _attr(to_selector.ip_block, "_except") or [],
                         }
                     )
 

@@ -3,208 +3,168 @@
 import logging
 from typing import Any
 
+from ._client import KubernetesClientMixin
+
 logger = logging.getLogger(__name__)
 
 
-class ContainerSecurityAnalyzer:
+class ContainerSecurityAnalyzer(KubernetesClientMixin):
     """Analyze container security configurations in Kubernetes workloads."""
 
-    def __init__(self):
-        """Initialize container security analyzer."""
+    def _make_apis(self, api_client) -> None:
+        self.v1 = self.client.CoreV1Api(api_client)
+        self.apps_v1 = self.client.AppsV1Api(api_client)
+
+    def _list_pods(self, namespace: str | None = None) -> list[Any]:
+        if namespace:
+            return list(self.v1.list_namespaced_pod(namespace).items)
+        return list(self.v1.list_pod_for_all_namespaces().items)
+
+    def _pods(self, namespace: str | None, pods: list[Any] | None, what: str) -> list[Any] | None:
+        """``pods`` if given, else list them; None (logged) when unavailable."""
+        if pods is not None:
+            return pods
+        if not self._connect():
+            return None
         try:
-            from kubernetes import client
-
-            self.client = client
-            self._initialized = False
-        except ImportError:
-            self._initialized = False
-
-    def _initialize_client(self):
-        """Initialize Kubernetes client."""
-        if self._initialized:
-            return
-
-        try:
-            self.v1 = self.client.CoreV1Api()
-            self.apps_v1 = self.client.AppsV1Api()
-            self._initialized = True
+            return self._list_pods(namespace)
         except Exception as e:
-            logger.error(f"Failed to initialize Kubernetes client: {e}")
+            logger.error(f"Failed to {what}: {e}")
+            return None
 
-    def analyze_pod_security(self, namespace: str | None = None) -> list[dict[str, Any]]:
+    @staticmethod
+    def _containers(pod) -> list[Any]:
+        """App and init containers (init containers used to be skipped)."""
+        return list(pod.spec.containers or []) + list(
+            getattr(pod.spec, "init_containers", None) or []
+        )
+
+    def analyze_pod_security(
+        self, namespace: str | None = None, pods: list[Any] | None = None
+    ) -> list[dict[str, Any]]:
         """Analyze pod security contexts."""
-        if not self._initialized:
-            self._initialize_client()
-        if not self._initialized:
+        pods = self._pods(namespace, pods, "analyze pod security")
+        if pods is None:
             return []
-
         security_issues = []
-        try:
-            if namespace:
-                pod_list = self.v1.list_namespaced_pod(namespace)
-            else:
-                pod_list = self.v1.list_pod_for_all_namespaces()
-
-            for pod in pod_list.items:
-                issues = self._check_pod_security(pod)
-                if issues:
-                    security_issues.append(
-                        {
-                            "namespace": pod.metadata.namespace,
-                            "pod_name": pod.metadata.name,
-                            "issues": issues,
-                            "risk_score": self._calculate_pod_risk(issues),
-                        }
-                    )
-        except Exception as e:
-            logger.error(f"Failed to analyze pod security: {e}")
-
-        return security_issues
-
-    def scan_container_images(self, namespace: str | None = None) -> list[dict[str, Any]]:
-        """Scan container images for vulnerabilities."""
-        if not self._initialized:
-            self._initialize_client()
-        if not self._initialized:
-            return []
-
-        images = []
-        try:
-            if namespace:
-                pod_list = self.v1.list_namespaced_pod(namespace)
-            else:
-                pod_list = self.v1.list_pod_for_all_namespaces()
-
-            seen_images = set()
-
-            for pod in pod_list.items:
-                for container in pod.spec.containers or []:
-                    image = container.image
-                    if image not in seen_images:
-                        seen_images.add(image)
-                        images.append(
-                            {
-                                "image": image,
-                                "issues": self._check_image(image),
-                                "risk_level": self._assess_image_risk(image),
-                            }
-                        )
-        except Exception as e:
-            logger.error(f"Failed to scan container images: {e}")
-
-        return images
-
-    def find_privileged_containers(self, namespace: str | None = None) -> list[dict[str, Any]]:
-        """Find privileged containers."""
-        if not self._initialized:
-            self._initialize_client()
-        if not self._initialized:
-            return []
-
-        privileged = []
-        try:
-            if namespace:
-                pod_list = self.v1.list_namespaced_pod(namespace)
-            else:
-                pod_list = self.v1.list_pod_for_all_namespaces()
-
-            for pod in pod_list.items:
-                for _i, container in enumerate(pod.spec.containers or []):
-                    if container.security_context and container.security_context.privileged:
-                        privileged.append(
-                            {
-                                "namespace": pod.metadata.namespace,
-                                "pod": pod.metadata.name,
-                                "container": container.name,
-                                "image": container.image,
-                            }
-                        )
-        except Exception as e:
-            logger.error(f"Failed to find privileged containers: {e}")
-
-        return privileged
-
-    def find_containers_running_as_root(self, namespace: str | None = None) -> list[dict[str, Any]]:
-        """Find containers running as root."""
-        if not self._initialized:
-            self._initialize_client()
-        if not self._initialized:
-            return []
-
-        root_containers = []
-        try:
-            if namespace:
-                pod_list = self.v1.list_namespaced_pod(namespace)
-            else:
-                pod_list = self.v1.list_pod_for_all_namespaces()
-
-            for pod in pod_list.items:
-                for container in pod.spec.containers or []:
-                    sec_ctx = container.security_context
-                    runs_as_root = True
-
-                    if sec_ctx and sec_ctx.run_as_user is not None:
-                        runs_as_root = sec_ctx.run_as_user == 0
-
-                    if runs_as_root:
-                        root_containers.append(
-                            {
-                                "namespace": pod.metadata.namespace,
-                                "pod": pod.metadata.name,
-                                "container": container.name,
-                                "image": container.image,
-                            }
-                        )
-        except Exception as e:
-            logger.error(f"Failed to find root containers: {e}")
-
-        return root_containers
-
-    def check_resource_limits(self, namespace: str | None = None) -> list[dict[str, Any]]:
-        """Check if containers have resource limits defined."""
-        if not self._initialized:
-            self._initialize_client()
-        if not self._initialized:
-            return []
-
-        issues = []
-        try:
-            if namespace:
-                pod_list = self.v1.list_namespaced_pod(namespace)
-            else:
-                pod_list = self.v1.list_pod_for_all_namespaces()
-
-            for pod in pod_list.items:
-                issues.extend(
+        for pod in pods:
+            issues = self._check_pod_security(pod)
+            if issues:
+                security_issues.append(
                     {
                         "namespace": pod.metadata.namespace,
-                        "pod": pod.metadata.name,
-                        "container": container.name,
-                        "issue": "No resource limits defined",
+                        "pod_name": pod.metadata.name,
+                        "issues": issues,
+                        "risk_score": self._calculate_pod_risk(issues),
                     }
-                    for container in (pod.spec.containers or [])
-                    if not container.resources or not container.resources.limits
                 )
-        except Exception as e:
-            logger.error(f"Failed to check resource limits: {e}")
+        return security_issues
 
-        return issues
+    def scan_container_images(
+        self, namespace: str | None = None, pods: list[Any] | None = None
+    ) -> list[dict[str, Any]]:
+        """Check image references (tag/digest pinning, registry, known-EOL bases).
 
-    def get_security_summary(self) -> dict[str, Any]:
-        """Get comprehensive security summary."""
-        pod_issues = self.analyze_pod_security()
-        images = self.scan_container_images()
-        privileged = self.find_privileged_containers()
-        root_containers = self.find_containers_running_as_root()
-        resource_issues = self.check_resource_limits()
+        This inspects the reference string only; it does not pull images or
+        query a vulnerability database.
+        """
+        pods = self._pods(namespace, pods, "scan container images")
+        if pods is None:
+            return []
+        images: dict[str, dict[str, Any]] = {}
+        for pod in pods:
+            for container in self._containers(pod):
+                image = container.image
+                if image and image not in images:
+                    images[image] = {
+                        "image": image,
+                        "issues": self._check_image(image),
+                        "risk_level": self._assess_image_risk(image),
+                    }
+        return list(images.values())
 
-        critical_issues = 0
-        critical_issues += len(privileged)
-        critical_issues += len(root_containers)
-        critical_issues += sum(1 for img in images if img.get("risk_level") == "critical")
+    def find_privileged_containers(
+        self, namespace: str | None = None, pods: list[Any] | None = None
+    ) -> list[dict[str, Any]]:
+        """Find privileged containers."""
+        pods = self._pods(namespace, pods, "find privileged containers")
+        if pods is None:
+            return []
+        return [
+            {
+                "namespace": pod.metadata.namespace,
+                "pod": pod.metadata.name,
+                "container": container.name,
+                "image": container.image,
+            }
+            for pod in pods
+            for container in self._containers(pod)
+            if container.security_context and container.security_context.privileged
+        ]
+
+    def find_containers_running_as_root(
+        self, namespace: str | None = None, pods: list[Any] | None = None
+    ) -> list[dict[str, Any]]:
+        """Containers whose effective user may be root.
+
+        The container's ``runAsUser`` overrides the pod's; ``runAsNonRoot``
+        at either level makes the kubelet refuse to start the container as
+        UID 0. Pod-level settings used to be ignored, so containers that
+        inherited a non-root user were reported as root.
+        """
+        pods = self._pods(namespace, pods, "find root containers")
+        if pods is None:
+            return []
+        return [
+            {
+                "namespace": pod.metadata.namespace,
+                "pod": pod.metadata.name,
+                "container": container.name,
+                "image": container.image,
+            }
+            for pod in pods
+            for container in self._containers(pod)
+            if self._effective_runs_as_root(pod.spec.security_context, container.security_context)
+        ]
+
+    def check_resource_limits(
+        self, namespace: str | None = None, pods: list[Any] | None = None
+    ) -> list[dict[str, Any]]:
+        """Check if containers have resource limits defined."""
+        pods = self._pods(namespace, pods, "check resource limits")
+        if pods is None:
+            return []
+        return [
+            {
+                "namespace": pod.metadata.namespace,
+                "pod": pod.metadata.name,
+                "container": container.name,
+                "issue": "No resource limits defined",
+            }
+            for pod in pods
+            for container in (pod.spec.containers or [])
+            if not container.resources or not container.resources.limits
+        ]
+
+    def get_security_summary(self, namespace: str | None = None) -> dict[str, Any]:
+        """Security summary from a single pod listing (it used to list every
+        pod five times, and reported pods-with-issues as pods analyzed)."""
+        pods = self._pods(namespace, None, "build security summary") or []
+        pod_issues = self.analyze_pod_security(pods=pods)
+        images = self.scan_container_images(pods=pods)
+        privileged = self.find_privileged_containers(pods=pods)
+        root_containers = self.find_containers_running_as_root(pods=pods)
+        resource_issues = self.check_resource_limits(pods=pods)
+
+        critical_issues = (
+            len(privileged)
+            + len(root_containers)
+            + sum(1 for img in images if img.get("risk_level") == "high")
+        )
 
         return {
-            "total_pods_analyzed": len(pod_issues),
+            "total_pods_analyzed": len(pods),
+            "pods_with_issues": len(pod_issues),
             "total_images_scanned": len(images),
             "critical_issues": critical_issues,
             "privileged_containers": len(privileged),
@@ -221,6 +181,21 @@ class ContainerSecurityAnalyzer:
         }
 
     @staticmethod
+    def _effective_runs_as_root(pod_ctx, container_ctx) -> bool:
+        def field(ctx, name):
+            return getattr(ctx, name, None) if ctx is not None else None
+
+        if field(container_ctx, "run_as_non_root") or (
+            field(container_ctx, "run_as_non_root") is None and field(pod_ctx, "run_as_non_root")
+        ):
+            return False
+        user = field(container_ctx, "run_as_user")
+        if user is None:
+            user = field(pod_ctx, "run_as_user")
+        # Unset means "whatever the image says", which is root for most images.
+        return user is None or user == 0
+
+    @staticmethod
     def _check_pod_security(pod) -> list[str]:
         """Check pod security context."""
         issues = []
@@ -232,7 +207,7 @@ class ContainerSecurityAnalyzer:
         if spec.security_context and spec.security_context.run_as_user == 0:
             issues.append("Pod runs as root")
 
-        for container in spec.containers or []:
+        for container in ContainerSecurityAnalyzer._containers(pod):
             if not container.security_context:
                 issues.append(f"Container {container.name} has no security context")
             elif not container.security_context.read_only_root_filesystem:
@@ -242,50 +217,74 @@ class ContainerSecurityAnalyzer:
 
     @staticmethod
     def _calculate_pod_risk(issues: list[str]) -> float:
-        """Calculate risk score for a pod."""
+        """Calculate risk score for a pod.
+
+        "writable root filesystem" is checked before "runs as root": it
+        contains the word "root" and used to be scored as running as root.
+        """
         risk_score = 0.0
 
         for issue in issues:
-            if "root" in issue.lower():
-                risk_score += 30
-            elif "writable" in issue.lower():
+            text = issue.lower()
+            if "writable" in text:
                 risk_score += 20
-            elif "security context" in issue.lower():
+            elif "runs as root" in text:
+                risk_score += 30
+            elif "security context" in text:
                 risk_score += 15
 
         return min(risk_score, 100)
 
     @staticmethod
-    def _check_image(image: str) -> list[str]:
-        """Check container image for security issues."""
-        issues = []
+    def _parse_image(image: str) -> tuple[str, str | None, str | None]:
+        """Split ``[registry/]repo[:tag][@digest]`` into (name, tag, digest).
 
-        # Check for 'latest' tag (risky)
-        if image.endswith(":latest") or ":" not in image:
-            issues.append("Image uses 'latest' or no version tag")
-
-        # Check for official images
-        if "/" not in image or image.startswith("docker.io"):
-            issues.append("Using official/public image without company registry")
-
-        # Check for old images
-        if "ubuntu:14" in image or "centos:6" in image or "debian:7" in image:
-            issues.append("Image uses outdated base OS")
-
-        return issues
+        A ``:port`` in the registry is not a tag (``registry:5000/app`` used
+        to count as tagged).
+        """
+        name, _, digest = image.partition("@")
+        last = name.rsplit("/", 1)[-1]
+        tag = None
+        if ":" in last:
+            tag = last.rsplit(":", 1)[1]
+            name = name[: -(len(tag) + 1)]
+        return name, tag, digest or None
 
     @staticmethod
-    def _assess_image_risk(image: str) -> str:
+    def _uses_mutable_tag(image: str) -> bool:
+        _, tag, digest = ContainerSecurityAnalyzer._parse_image(image)
+        return digest is None and tag in (None, "latest")
+
+    @staticmethod
+    def _is_docker_hub(image: str) -> bool:
+        name, _, _ = ContainerSecurityAnalyzer._parse_image(image)
+        first = name.split("/", 1)[0]
+        has_registry = "/" in name and ("." in first or ":" in first or first == "localhost")
+        return not has_registry or first in ("docker.io", "index.docker.io")
+
+    _EOL_BASES = ("ubuntu:14", "ubuntu:16", "centos:6", "centos:7", "debian:7", "debian:8")
+
+    @classmethod
+    def _check_image(cls, image: str) -> list[str]:
+        """Check container image reference for security issues."""
+        issues = []
+        if cls._uses_mutable_tag(image):
+            issues.append("Image uses 'latest' or no version tag")
+        if cls._is_docker_hub(image):
+            issues.append("Using official/public image without company registry")
+        if any(base in image for base in cls._EOL_BASES):
+            issues.append("Image uses outdated base OS")
+        return issues
+
+    @classmethod
+    def _assess_image_risk(cls, image: str) -> str:
         """Assess risk level of container image."""
         risk_score = 0
-
-        if image.endswith(":latest") or ":" not in image:
+        if cls._uses_mutable_tag(image):
             risk_score += 30
-
-        if "ubuntu:14" in image or "centos:6" in image or "debian:7" in image:
+        if any(base in image for base in cls._EOL_BASES):
             risk_score += 40
-
-        if "/" not in image or image.startswith("docker.io"):
+        if cls._is_docker_hub(image):
             risk_score += 20
 
         if risk_score >= 50:

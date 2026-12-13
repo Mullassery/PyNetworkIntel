@@ -4,6 +4,8 @@ import logging
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from ._client import KubernetesClientMixin
+
 logger = logging.getLogger(__name__)
 
 
@@ -30,65 +32,37 @@ class K8sResource:
         return asdict(self)
 
 
-class KubernetesDiscovery:
-    """Discover and enumerate Kubernetes resources."""
+class KubernetesDiscovery(KubernetesClientMixin):
+    """Discover and enumerate Kubernetes resources.
 
-    def __init__(self, config_path: str | None = None, context: str | None = None):
-        """
-        Initialize Kubernetes discovery.
+    Takes ``config_path``, ``context`` and ``api_client`` (see
+    ``KubernetesClientMixin``). After the first call, ``self.api_client`` can
+    be handed to the analyzers so they talk to the same cluster.
+    """
 
-        Args:
-            config_path: Path to kubeconfig file
-            context: Kubernetes context to use
-        """
-        self.config_path = config_path
-        self.context = context
+    def __init__(self, config_path=None, context=None, api_client=None):
+        super().__init__(config_path, context, api_client)
         self.resources: list[K8sResource] = []
+        self._resource_index: dict[tuple[str, str], int] = {}
 
-        try:
-            from kubernetes import client, config, watch
-
-            self.client = client
-            self.config = config
-            self.watch = watch
-            self._initialized = False
-        except ImportError:
-            self._initialized = False
-            logger.warning("Kubernetes client not installed. Install with: pip install kubernetes")
-
-    def _initialize(self):
-        """Initialize Kubernetes client."""
-        if not hasattr(self, "config") or self._initialized:
-            return
-
-        try:
-            if self.config_path:
-                self.config.load_kube_config(config_file=self.config_path, context=self.context)
-            else:
-                self.config.load_kube_config(context=self.context)
-
-            self.v1 = self.client.CoreV1Api()
-            self.apps_v1 = self.client.AppsV1Api()
-            self.batch_v1 = self.client.BatchV1Api()
-            self.rbac_v1 = self.client.RbacAuthorizationV1Api()
-            self.networking_v1 = self.client.NetworkingV1Api()
-            self._initialized = True
-        except Exception as e:
-            logger.error(f"Failed to initialize Kubernetes client: {e}")
-            self._initialized = False
+    def _make_apis(self, api_client) -> None:
+        self.v1 = self.client.CoreV1Api(api_client)
+        self.apps_v1 = self.client.AppsV1Api(api_client)
+        self.batch_v1 = self.client.BatchV1Api(api_client)
+        self.rbac_v1 = self.client.RbacAuthorizationV1Api(api_client)
+        self.networking_v1 = self.client.NetworkingV1Api(api_client)
+        self.version_api = self.client.VersionApi(api_client)
 
     def discover_nodes(self) -> list[K8sResource]:
         """Discover Kubernetes nodes."""
-        if not self._initialized:
-            self._initialize()
-        if not self._initialized:
+        if not self._connect():
             return []
 
         nodes = []
         try:
             for node in self.v1.list_node().items:
                 addresses = {}
-                for addr in node.status.addresses:
+                for addr in node.status.addresses or []:
                     addresses[addr.type] = addr.address
 
                 resource = K8sResource(
@@ -110,7 +84,7 @@ class KubernetesDiscovery:
                     },
                 )
                 nodes.append(resource)
-                self.resources.append(resource)
+                self._remember(resource)
         except Exception as e:
             logger.error(f"Failed to discover nodes: {e}")
 
@@ -118,9 +92,7 @@ class KubernetesDiscovery:
 
     def discover_pods(self, namespace: str | None = None) -> list[K8sResource]:
         """Discover Kubernetes pods."""
-        if not self._initialized:
-            self._initialize()
-        if not self._initialized:
+        if not self._connect():
             return []
 
         pods = []
@@ -151,7 +123,7 @@ class KubernetesDiscovery:
                     },
                 )
                 pods.append(resource)
-                self.resources.append(resource)
+                self._remember(resource)
         except Exception as e:
             logger.error(f"Failed to discover pods: {e}")
 
@@ -159,9 +131,7 @@ class KubernetesDiscovery:
 
     def discover_deployments(self, namespace: str | None = None) -> list[K8sResource]:
         """Discover Kubernetes deployments."""
-        if not self._initialized:
-            self._initialize()
-        if not self._initialized:
+        if not self._connect():
             return []
 
         deployments = []
@@ -188,10 +158,13 @@ class KubernetesDiscovery:
                             if deployment.spec.template.spec.containers
                             else None
                         ),
+                        "images": [
+                            c.image for c in (deployment.spec.template.spec.containers or [])
+                        ],
                     },
                 )
                 deployments.append(resource)
-                self.resources.append(resource)
+                self._remember(resource)
         except Exception as e:
             logger.error(f"Failed to discover deployments: {e}")
 
@@ -199,9 +172,7 @@ class KubernetesDiscovery:
 
     def discover_services(self, namespace: str | None = None) -> list[K8sResource]:
         """Discover Kubernetes services."""
-        if not self._initialized:
-            self._initialize()
-        if not self._initialized:
+        if not self._connect():
             return []
 
         services = []
@@ -233,12 +204,23 @@ class KubernetesDiscovery:
                         "type": service.spec.type,
                         "cluster_ip": service.spec.cluster_ip,
                         "external_ips": service.spec.external_i_ps or [],
-                        "load_balancer_ip": service.spec.load_balancer_source_ranges or [],
+                        # This key used to hold loadBalancerSourceRanges.
+                        "load_balancer_ingress": [
+                            ing.ip or ing.hostname
+                            for ing in (
+                                (service.status.load_balancer.ingress or [])
+                                if service.status and service.status.load_balancer
+                                else []
+                            )
+                        ],
+                        "load_balancer_source_ranges": (
+                            service.spec.load_balancer_source_ranges or []
+                        ),
                         "ports": ports,
                     },
                 )
                 services.append(resource)
-                self.resources.append(resource)
+                self._remember(resource)
         except Exception as e:
             logger.error(f"Failed to discover services: {e}")
 
@@ -246,9 +228,7 @@ class KubernetesDiscovery:
 
     def discover_namespaces(self) -> list[K8sResource]:
         """Discover Kubernetes namespaces."""
-        if not self._initialized:
-            self._initialize()
-        if not self._initialized:
+        if not self._connect():
             return []
 
         namespaces = []
@@ -263,7 +243,7 @@ class KubernetesDiscovery:
                     labels=namespace.metadata.labels or {},
                 )
                 namespaces.append(resource)
-                self.resources.append(resource)
+                self._remember(resource)
         except Exception as e:
             logger.error(f"Failed to discover namespaces: {e}")
 
@@ -271,9 +251,7 @@ class KubernetesDiscovery:
 
     def discover_secrets(self, namespace: str | None = None) -> list[dict[str, Any]]:
         """Discover secrets (information only, not values)."""
-        if not self._initialized:
-            self._initialize()
-        if not self._initialized:
+        if not self._connect():
             return []
 
         secrets = []
@@ -310,13 +288,11 @@ class KubernetesDiscovery:
 
     def get_cluster_info(self) -> dict[str, Any]:
         """Get basic cluster information."""
-        if not self._initialized:
-            self._initialize()
-        if not self._initialized:
+        if not self._connect():
             return {}
 
         try:
-            version = self.client.VersionApi().get_code()
+            version = self.version_api.get_code()
             return {
                 "git_version": version.git_version,
                 "git_commit": version.git_commit,
@@ -324,6 +300,17 @@ class KubernetesDiscovery:
             }
         except Exception:
             return {}
+
+    def _remember(self, resource: K8sResource) -> None:
+        """Record a resource once; re-discovery replaces the earlier entry
+        instead of duplicating it (summaries used to double-count)."""
+        key = (resource.resource_type, resource.resource_id)
+        position = self._resource_index.get(key)
+        if position is None:
+            self._resource_index[key] = len(self.resources)
+            self.resources.append(resource)
+        else:
+            self.resources[position] = resource
 
     def get_resources_summary(self) -> dict[str, Any]:
         """Get summary of discovered resources."""
