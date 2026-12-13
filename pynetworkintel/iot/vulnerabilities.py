@@ -7,11 +7,31 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+def _labels(device: dict[str, Any]) -> set[str]:
+    """Every protocol/service label on a device, whatever key carries it.
+
+    Discovery puts industrial protocols in ``protocols``, IoT services in
+    ``services``, and MQTT brokers in a singular ``protocol``; the checks
+    used to look in only one of them each.
+    """
+    labels = set(device.get("protocols") or []) | set(device.get("services") or [])
+    if device.get("protocol"):
+        labels.add(device["protocol"])
+    return labels
+
+
 class IoTVulnerabilityAnalyzer:
     """Analyze IoT devices for known vulnerabilities."""
 
-    def __init__(self):
-        """Initialize IoT vulnerability analyzer."""
+    def __init__(self, min_firmware: tuple[int, int] = (2, 5)):
+        """Initialize IoT vulnerability analyzer.
+
+        Args:
+            min_firmware: ``(major, minor)`` below which firmware is reported
+                as outdated. This is a generic heuristic, not a vendor
+                advisory match; findings carry ``"basis": "heuristic"``.
+        """
+        self.min_firmware = min_firmware
         self.known_vuln_patterns = {
             "firmware_outdated": {
                 "pattern": r"v?(\d+)\.(\d+)\.(\d+)",
@@ -38,15 +58,19 @@ class IoTVulnerabilityAnalyzer:
 
         major, minor, _patch = map(int, version_match.groups())
 
-        # Check for known vulnerability patterns
-        if major < 2 or (major == 2 and minor < 5):
+        if (major, minor) < tuple(self.min_firmware):
             vulnerabilities.append(
                 {
                     "type": "outdated_firmware",
-                    "severity": "high",
-                    "description": f"Firmware {firmware_version} may contain known vulnerabilities",
+                    "severity": "medium",
+                    "basis": "heuristic",
+                    "description": (
+                        f"Firmware {firmware_version} is below "
+                        f"{self.min_firmware[0]}.{self.min_firmware[1]}; check the vendor's "
+                        "advisories (generic version heuristic, not a CVE match)"
+                    ),
                     "recommendation": "Update to latest firmware version",
-                    "cve_score": 7.5,
+                    "cve_score": 5.0,
                 }
             )
 
@@ -56,25 +80,32 @@ class IoTVulnerabilityAnalyzer:
 
         return vulnerabilities
 
-    def check_protocol_vulnerabilities(self, device: dict[str, Any]) -> list[dict[str, Any]]:
-        """Check for protocol-based vulnerabilities."""
+    def check_protocol_vulnerabilities(self, device: Any) -> list[dict[str, Any]]:
+        """Check for protocol-based vulnerabilities (dict or IoTDevice)."""
+        if hasattr(device, "to_dict"):
+            device = device.to_dict()
         vulnerabilities = []
+        labels = _labels(device)
 
-        protocols = device.get("protocols", [])
-        services = device.get("services", [])
+        if "MQTT" in labels:
+            vulnerabilities.extend(self._check_mqtt_vulnerabilities(device))
 
-        # MQTT vulnerabilities
-        if "MQTT" in protocols:
-            vulns = self._check_mqtt_vulnerabilities(device)
-            vulnerabilities.extend(vulns)
+        if "HTTP" in labels:
+            vulnerabilities.extend(self._check_http_vulnerabilities(device))
 
-        # HTTP vulnerabilities
-        if "HTTP" in services:
-            vulns = self._check_http_vulnerabilities(device)
-            vulnerabilities.extend(vulns)
+        vulnerabilities.extend(
+            {
+                "type": "no_authentication",
+                "severity": "critical",
+                "description": f"{protocol} accepts unauthenticated control commands by default",
+                "recommendation": "Restrict network access via firewall",
+                "cve_score": 9.1,
+            }
+            for protocol in ("DNP3", "EtherNet/IP")
+            if protocol in labels
+        )
 
-        # Modbus vulnerabilities
-        if "Modbus TCP" in protocols:
+        if "Modbus TCP" in labels:
             vulnerabilities.append(
                 {
                     "type": "no_authentication",
@@ -87,8 +118,10 @@ class IoTVulnerabilityAnalyzer:
 
         return vulnerabilities
 
-    def scan_device_security(self, device: dict[str, Any]) -> dict[str, Any]:
-        """Perform comprehensive security scan on device."""
+    def scan_device_security(self, device: Any) -> dict[str, Any]:
+        """Perform comprehensive security scan on device (dict or IoTDevice)."""
+        if hasattr(device, "to_dict"):
+            device = device.to_dict()
         firmware_vulns = self.check_firmware_vulnerabilities(
             device.get("model", "Unknown"), device.get("firmware_version", "Unknown")
         )
@@ -114,8 +147,10 @@ class IoTVulnerabilityAnalyzer:
         issues = []
 
         # Check based on device type and manufacturer
-        manufacturer = device.get("manufacturer", "").lower()
-        device_type = device.get("device_type", "").lower()
+        if hasattr(device, "to_dict"):
+            device = device.to_dict()
+        manufacturer = (device.get("manufacturer") or "").lower()
+        device_type = (device.get("device_type") or "").lower()
 
         default_creds = self._get_default_creds_for_device(manufacturer, device_type)
 
@@ -209,6 +244,17 @@ class IoTVulnerabilityAnalyzer:
                 }
             )
 
+        if device.get("anonymous_access"):
+            vulns.append(
+                {
+                    "type": "mqtt_anonymous_access",
+                    "severity": "critical",
+                    "description": "MQTT broker accepts anonymous connections",
+                    "recommendation": "Require authentication (allow_anonymous false)",
+                    "cve_score": 9.1,
+                }
+            )
+
         return vulns
 
     @staticmethod
@@ -216,12 +262,12 @@ class IoTVulnerabilityAnalyzer:
         """Check HTTP-specific vulnerabilities."""
         vulns = []
 
-        if device.get("port") == 80:  # Unencrypted HTTP
+        if device.get("port") in (80, 8080):  # Unencrypted HTTP
             vulns.append(
                 {
                     "type": "http_unencrypted",
                     "severity": "high",
-                    "description": "HTTP running on port 80 without HTTPS",
+                    "description": f"HTTP running on port {device.get('port')} without HTTPS",
                     "recommendation": "Use port 443 with HTTPS",
                     "cve_score": 7.1,
                 }
@@ -231,36 +277,26 @@ class IoTVulnerabilityAnalyzer:
 
     @staticmethod
     def _calculate_device_risk(vulnerabilities: list[dict[str, Any]]) -> float:
-        """Calculate overall device risk score (0-100)."""
+        """Device risk on a 0-100 scale: the worst finding's CVSS x 10, plus
+        5 for each further finding, capped at 100.
+
+        Previously this averaged CVSS (0-10) x a severity multiplier, so it
+        could never exceed 15 while the risk levels start at 30: every
+        device, even unauthenticated Modbus (CVSS 9.8), was "low".
+        """
         if not vulnerabilities:
             return 0.0
-
-        [v.get("cve_score", 5.0) for v in vulnerabilities]
-        severity_multipliers = {
-            "critical": 1.5,
-            "high": 1.2,
-            "medium": 1.0,
-            "low": 0.7,
-        }
-
-        total_score = 0.0
-        for vuln in vulnerabilities:
-            base_score = vuln.get("cve_score", 5.0)
-            severity = vuln.get("severity", "medium")
-            multiplier = severity_multipliers.get(severity, 1.0)
-            total_score += base_score * multiplier
-
-        avg_score = total_score / len(vulnerabilities)
-        return min(avg_score, 100.0)
+        worst = max(float(v.get("cve_score") or 5.0) for v in vulnerabilities)
+        return min(worst * 10 + 5 * (len(vulnerabilities) - 1), 100.0)
 
     @staticmethod
     def _get_risk_level(risk_score: float) -> str:
-        """Convert risk score to risk level."""
-        if risk_score >= 70:
+        """Risk level using CVSS v3 bands scaled to 0-100."""
+        if risk_score >= 90:
             return "critical"
-        elif risk_score >= 50:
+        elif risk_score >= 70:
             return "high"
-        elif risk_score >= 30:
+        elif risk_score >= 40:
             return "medium"
         else:
             return "low"
@@ -324,8 +360,10 @@ class IoTVulnerabilityAnalyzer:
             ],
         }
 
+        # "D-Link", "TP Link", "tp-link" all normalise to the same key.
+        vendor = re.sub(r"[^a-z0-9]", "", manufacturer.lower())
         for key, creds in defaults.items():
-            if key in manufacturer.lower():
+            if re.sub(r"[^a-z0-9]", "", key) in vendor:
                 return creds
 
         return []

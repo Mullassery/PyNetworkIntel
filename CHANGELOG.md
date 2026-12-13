@@ -20,7 +20,27 @@ git history itself verifies.
   loopback, multicast, link-local and reserved addresses are suspicious; private RFC 1918
   ranges are not (10/8 used to be flagged while 172.16/12 and 192.168/16 were not).
 
+### Added
+- `iot` extra (`paho-mqtt`): `discover_mqtt_brokers` reports `anonymous_access`,
+  `connack_code` and `broker_version` per broker.
+- `iot.ProtocolAnalyzer` knows DNP3 and EtherNet/IP; analyzers accept `IoTDevice`
+  objects from discovery as well as dicts.
+
 ### Fixed
+- `iot.IoTVulnerabilityAnalyzer` risk could never exceed 15 on a scale whose levels start
+  at 30, so every device was "low" (unauthenticated Modbus included). Risk is now the
+  worst finding's CVSS x 10 plus 5 per further finding, with CVSS-aligned bands. MQTT and
+  HTTP checks read the keys discovery actually sets, anonymous MQTT brokers are critical,
+  vendor default-credential matching normalises "D-Link"/"TP Link", and the firmware age
+  check is labelled `basis: heuristic` (medium) with a configurable `min_firmware`.
+- `iot.IoTDeviceDiscovery`: industrial protocol labels ("S7comm (Siemens)") never matched
+  the protocol analyzer; 44818 was labelled EtherCAT (it is EtherNet/IP); mDNS (UDP) was
+  TCP-probed; gateways produced one duplicate-id device per port; the MQTT probe leaked a
+  network-loop thread and connection per broker and always returned `None`; invalid ranges
+  were probed as if they were addresses, and large ranges were truncated silently. Probes
+  now run concurrently (`max_workers`, default 64) instead of one 1 s timeout at a time.
+- `ProtocolAnalyzer.analyze_protocol_usage` counted unknown protocols as critical; they
+  are now tallied under `unknown`.
 - `devops.CICDPipelineScanner`: three regexes had alternation-precedence bugs. Any line
   containing "log" or "print" (`docker login`, `CHANGELOG`) was reported as a secret leak,
   `@master` matched anywhere, and GitLab artifact checks only read the `artifacts:` line.

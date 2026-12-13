@@ -77,6 +77,12 @@ cloud = [
 kubernetes = [
     "kubernetes>=27.0,<32.0",
 ]
+# Lets iot.IoTDeviceDiscovery.discover_mqtt_brokers check whether a broker
+# accepts anonymous sessions and read its $SYS version. Without it, brokers
+# are still found by TCP probe.
+iot = [
+    "paho-mqtt>=2.0,<3.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/Mullassery/PyNetworkIntel"

@@ -6,6 +6,11 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+def _as_dicts(devices: list[Any]) -> list[dict[str, Any]]:
+    """Accept IoTDevice objects (from discovery) as well as plain dicts."""
+    return [d.to_dict() if hasattr(d, "to_dict") else d for d in devices]
+
+
 class ProtocolAnalyzer:
     """Analyze IoT protocols for security issues."""
 
@@ -58,6 +63,28 @@ class ProtocolAnalyzer:
                     "No encryption by default",
                 ],
             },
+            "DNP3": {
+                "default_port": 20000,
+                "secure_port": None,
+                "encryption": "None (DNP3 Secure Authentication adds auth only)",
+                "auth": "Optional (Secure Authentication v5)",
+                "vulnerabilities": [
+                    "No encryption",
+                    "Secure Authentication rarely deployed",
+                    "Spoofed control commands",
+                ],
+            },
+            "EtherNet/IP": {
+                "default_port": 44818,
+                "secure_port": 2221,
+                "encryption": "Optional (CIP Security over TLS/DTLS)",
+                "auth": "None unless CIP Security is enabled",
+                "vulnerabilities": [
+                    "Unauthenticated CIP commands by default",
+                    "No encryption by default",
+                    "Device identity readable by anyone on the network",
+                ],
+            },
             "HTTP": {
                 "default_port": 80,
                 "secure_port": 443,
@@ -89,11 +116,12 @@ class ProtocolAnalyzer:
             "recommendations": self._get_protocol_recommendations(protocol),
         }
 
-    def detect_unencrypted_protocols(self, devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def detect_unencrypted_protocols(self, devices: list[Any]) -> list[dict[str, Any]]:
         """Detect devices using unencrypted protocols."""
+        devices = _as_dicts(devices)
         unencrypted = []
 
-        unencrypted_protocols = ["HTTP", "Modbus TCP", "S7comm"]
+        unencrypted_protocols = ["HTTP", "Modbus TCP", "S7comm", "DNP3", "EtherNet/IP", "MQTT"]
 
         unencrypted.extend(
             {
@@ -110,11 +138,12 @@ class ProtocolAnalyzer:
 
         return unencrypted
 
-    def detect_weak_authentication(self, devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def detect_weak_authentication(self, devices: list[Any]) -> list[dict[str, Any]]:
         """Detect devices with weak or no authentication."""
+        devices = _as_dicts(devices)
         weak_auth = []
 
-        no_auth_protocols = ["Modbus TCP", "CoAP", "S7comm"]
+        no_auth_protocols = ["Modbus TCP", "CoAP", "S7comm", "DNP3", "EtherNet/IP"]
 
         weak_auth.extend(
             {
@@ -132,20 +161,21 @@ class ProtocolAnalyzer:
 
         return weak_auth
 
-    def analyze_protocol_usage(self, devices: list[dict[str, Any]]) -> dict[str, Any]:
+    def analyze_protocol_usage(self, devices: list[Any]) -> dict[str, Any]:
         """Analyze protocol usage across devices."""
-        protocol_stats = {}
-        security_issues = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        devices = _as_dicts(devices)
+        protocol_stats: dict[str, int] = {}
+        # Unknown protocols used to score 0 and land in "critical".
+        security_issues = {"critical": 0, "high": 0, "medium": 0, "low": 0, "unknown": 0}
 
         for device in devices:
             for protocol in device.get("protocols", []):
-                if protocol not in protocol_stats:
-                    protocol_stats[protocol] = 0
-                protocol_stats[protocol] += 1
+                protocol_stats[protocol] = protocol_stats.get(protocol, 0) + 1
 
-                # Calculate risk
-                analysis = self.analyze_protocol_security(protocol)
-                score = analysis.get("security_score", 0)
+                if protocol not in self.protocol_info:
+                    security_issues["unknown"] += 1
+                    continue
+                score = self._calculate_protocol_security(protocol)
 
                 if score < 30:
                     security_issues["critical"] += 1
@@ -190,6 +220,8 @@ class ProtocolAnalyzer:
             "CoAP": 50,
             "Modbus TCP": 20,
             "S7comm": 30,
+            "DNP3": 25,
+            "EtherNet/IP": 25,
             "HTTP": 40,
         }
 
@@ -223,6 +255,18 @@ class ProtocolAnalyzer:
                 "Monitor for reconnaissance traffic",
                 "Keep firmware updated",
             ],
+            "DNP3": [
+                "Never expose to the internet",
+                "Enable DNP3 Secure Authentication v5 where supported",
+                "Tunnel over TLS/VPN between sites",
+                "Monitor for unsolicited control commands",
+            ],
+            "EtherNet/IP": [
+                "Enable CIP Security (TLS on port 2221) where supported",
+                "Restrict port 44818 to engineering workstations",
+                "Segment the control network",
+                "Monitor for unauthorized CIP writes",
+            ],
             "HTTP": [
                 "Always use HTTPS (port 443)",
                 "Implement strong authentication",
@@ -240,6 +284,8 @@ class ProtocolAnalyzer:
             "MQTT": "MQTT over TLS (port 8883)",
             "CoAP": "CoAP over DTLS (port 5684)",
             "HTTP": "HTTPS (port 443)",
+            "EtherNet/IP": "CIP Security (port 2221)",
+            "DNP3": "DNP3 over TLS (IEC 62351)",
         }
 
         return variants.get(protocol, "N/A")
