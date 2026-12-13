@@ -34,101 +34,94 @@ class CloudCorrelationEngine:
         self.assets: dict[str, AssetMapping] = {}
         self.ip_to_asset: dict[str, str] = {}
         self.name_to_asset: dict[str, list[str]] = {}
+        self._groups: dict[str, list[str]] = {}
 
-    def add_aws_resource(self, resource: dict[str, Any]):
+    def add_resource(self, cloud: str, resource: Any) -> str:
+        """Add a discovered resource (dict or *Resource dataclass); return its asset key.
+
+        Assets are joined across clouds by public IP (globally routable, so a
+        shared public IP really is the same endpoint) or, without one, by
+        name. Private IPs only join resources within one cloud: 10.0.0.5 in
+        AWS and in GCP are different hosts, but the old key (name + private
+        IP) merged them into one "multi-cloud asset". Resources sharing a
+        VPC/network or Azure resource group are linked as ``related_assets``
+        so ``detect_resource_clusters`` finds them (nothing filled it before).
+        """
+        if hasattr(resource, "to_dict"):
+            resource = resource.to_dict()
+        resource_id = str(resource.get("resource_id", ""))
+        resource_type = resource.get("resource_type", "")
+        name = resource.get("name", "")
+        public_ip = resource.get("public_ip")
+        private_ip = resource.get("private_ip")
+
+        asset_key = self._get_asset_key(name, private_ip, public_ip, cloud)
+        existing = self.assets.get(asset_key)
+        if existing and existing.cloud_sources.get(cloud) not in (None, resource_id):
+            # A *different* resource in the same cloud already holds this
+            # key (e.g. two VMs named "web"): keep them apart.
+            asset_key = f"{cloud}:id:{resource_id}"
+
+        if asset_key not in self.assets:
+            self.assets[asset_key] = AssetMapping(
+                asset_id=asset_key,
+                asset_name=name,
+                asset_type=resource_type,
+                cloud_sources={cloud: resource_id},
+                primary_ip=public_ip or private_ip,
+            )
+        else:
+            asset = self.assets[asset_key]
+            asset.cloud_sources[cloud] = resource_id
+            for ip in (public_ip, private_ip):
+                if ip and ip != asset.primary_ip and ip not in asset.backup_ips:
+                    asset.backup_ips.append(ip)
+
+        for ip in (public_ip, private_ip):
+            if ip:
+                self.ip_to_asset[ip] = asset_key
+
+        keys = self.name_to_asset.setdefault(name, [])
+        if asset_key not in keys:
+            keys.append(asset_key)
+
+        group = self._network_group(cloud, resource)
+        if group:
+            members = self._groups.setdefault(group, [])
+            if asset_key not in members:
+                for other in members:
+                    self._relate(asset_key, other)
+                members.append(asset_key)
+        return asset_key
+
+    def add_aws_resource(self, resource: Any):
         """Add AWS resource to correlation engine."""
-        resource_id = resource.get("resource_id", "")
-        resource_type = resource.get("resource_type", "")
-        name = resource.get("name", "")
-        public_ip = resource.get("public_ip")
-        private_ip = resource.get("private_ip")
+        return self.add_resource("aws", resource)
 
-        asset_key = self._get_asset_key(name, private_ip, public_ip)
-
-        if asset_key not in self.assets:
-            self.assets[asset_key] = AssetMapping(
-                asset_id=asset_key,
-                asset_name=name,
-                asset_type=resource_type,
-                cloud_sources={"aws": resource_id},
-                primary_ip=public_ip or private_ip,
-            )
-        else:
-            self.assets[asset_key].cloud_sources["aws"] = resource_id
-
-        # Track IP mappings
-        if public_ip:
-            self.ip_to_asset[public_ip] = asset_key
-        if private_ip:
-            self.ip_to_asset[private_ip] = asset_key
-
-        # Track name mappings
-        if name not in self.name_to_asset:
-            self.name_to_asset[name] = []
-        if asset_key not in self.name_to_asset[name]:
-            self.name_to_asset[name].append(asset_key)
-
-    def add_azure_resource(self, resource: dict[str, Any]):
+    def add_azure_resource(self, resource: Any):
         """Add Azure resource to correlation engine."""
-        resource_id = resource.get("resource_id", "")
-        resource_type = resource.get("resource_type", "")
-        name = resource.get("name", "")
-        public_ip = resource.get("public_ip")
-        private_ip = resource.get("private_ip")
+        return self.add_resource("azure", resource)
 
-        asset_key = self._get_asset_key(name, private_ip, public_ip)
-
-        if asset_key not in self.assets:
-            self.assets[asset_key] = AssetMapping(
-                asset_id=asset_key,
-                asset_name=name,
-                asset_type=resource_type,
-                cloud_sources={"azure": resource_id},
-                primary_ip=public_ip or private_ip,
-            )
-        else:
-            self.assets[asset_key].cloud_sources["azure"] = resource_id
-
-        if public_ip:
-            self.ip_to_asset[public_ip] = asset_key
-        if private_ip:
-            self.ip_to_asset[private_ip] = asset_key
-
-        if name not in self.name_to_asset:
-            self.name_to_asset[name] = []
-        if asset_key not in self.name_to_asset[name]:
-            self.name_to_asset[name].append(asset_key)
-
-    def add_gcp_resource(self, resource: dict[str, Any]):
+    def add_gcp_resource(self, resource: Any):
         """Add GCP resource to correlation engine."""
-        resource_id = resource.get("resource_id", "")
-        resource_type = resource.get("resource_type", "")
-        name = resource.get("name", "")
-        public_ip = resource.get("public_ip")
-        private_ip = resource.get("private_ip")
+        return self.add_resource("gcp", resource)
 
-        asset_key = self._get_asset_key(name, private_ip, public_ip)
+    def _relate(self, a: str, b: str) -> None:
+        if b not in self.assets[a].related_assets:
+            self.assets[a].related_assets.append(b)
+        if a not in self.assets[b].related_assets:
+            self.assets[b].related_assets.append(a)
 
-        if asset_key not in self.assets:
-            self.assets[asset_key] = AssetMapping(
-                asset_id=asset_key,
-                asset_name=name,
-                asset_type=resource_type,
-                cloud_sources={"gcp": resource_id},
-                primary_ip=public_ip or private_ip,
-            )
-        else:
-            self.assets[asset_key].cloud_sources["gcp"] = resource_id
-
-        if public_ip:
-            self.ip_to_asset[public_ip] = asset_key
-        if private_ip:
-            self.ip_to_asset[private_ip] = asset_key
-
-        if name not in self.name_to_asset:
-            self.name_to_asset[name] = []
-        if asset_key not in self.name_to_asset[name]:
-            self.name_to_asset[name].append(asset_key)
+    @staticmethod
+    def _network_group(cloud: str, resource: dict[str, Any]) -> str | None:
+        meta = resource.get("metadata") or {}
+        if resource.get("vpc_id"):
+            return f"{cloud}:vpc:{resource['vpc_id']}"
+        if meta.get("network"):
+            return f"{cloud}:network:{meta['network']}"
+        if resource.get("resource_group") and resource["resource_group"] != "unknown":
+            return f"{cloud}:rg:{resource['resource_group'].lower()}"
+        return None
 
     def find_duplicate_assets(self) -> list[dict[str, Any]]:
         """Find assets that exist in multiple cloud platforms."""
@@ -163,13 +156,13 @@ class CloudCorrelationEngine:
 
     def get_multi_cloud_inventory(self) -> dict[str, Any]:
         """Get complete multi-cloud inventory."""
-        by_cloud = {"aws": 0, "azure": 0, "gcp": 0}
+        by_cloud: dict[str, int] = {"aws": 0, "azure": 0, "gcp": 0}
         by_type = {}
         multi_cloud_assets = 0
 
         for asset in self.assets.values():
             for cloud in asset.cloud_sources:
-                by_cloud[cloud] += 1
+                by_cloud[cloud] = by_cloud.get(cloud, 0) + 1
 
             if len(asset.cloud_sources) > 1:
                 multi_cloud_assets += 1
@@ -230,11 +223,13 @@ class CloudCorrelationEngine:
                 continue
 
             # Start new cluster
+            # "ips" used to start with this asset's IP and then add it again
+            # when the asset itself was visited.
             cluster = {
                 "cluster_id": asset_key,
                 "assets": [asset_key],
                 "clouds": set(asset.cloud_sources.keys()),
-                "ips": [asset.primary_ip] if asset.primary_ip else [],
+                "ips": [],
             }
 
             # Find related assets
@@ -254,7 +249,7 @@ class CloudCorrelationEngine:
 
                     # Add related assets to queue
                     for related_key in current_asset.related_assets or []:
-                        if related_key not in visited:
+                        if related_key not in visited and related_key not in cluster["assets"]:
                             queue.append(related_key)
                             cluster["assets"].append(related_key)
 
@@ -265,11 +260,14 @@ class CloudCorrelationEngine:
         return clusters
 
     @staticmethod
-    def _get_asset_key(name: str, private_ip: str | None, public_ip: str | None) -> str:
-        """Generate unique asset key."""
+    def _get_asset_key(
+        name: str, private_ip: str | None, public_ip: str | None, cloud: str = ""
+    ) -> str:
+        """Asset key: public IP (cross-cloud), else name, else per-cloud private IP."""
+        if public_ip:
+            return f"ip:{public_ip}"
+        if name:
+            return f"name:{name}"
         if private_ip:
-            return f"{name}:{private_ip}"
-        elif public_ip:
-            return f"{name}:{public_ip}"
-        else:
-            return name
+            return f"{cloud}:private:{private_ip}"
+        return f"{cloud}:anonymous"

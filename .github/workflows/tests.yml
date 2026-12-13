@@ -14,7 +14,7 @@ jobs:
       - name: Install
         # The kubernetes extra lets tests/test_kubernetes_real_models.py run
         # the analyzers over the real client's model classes.
-        run: pip install -e ".[dev,kubernetes]"
+        run: pip install -e ".[dev,kubernetes,cloud]"
       - name: Test
         run: pytest tests/ -v
 

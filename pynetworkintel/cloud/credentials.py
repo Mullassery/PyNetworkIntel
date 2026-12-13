@@ -1,12 +1,27 @@
-"""Cloud platform credential management."""
+"""Cloud platform credential management.
+
+Profiles are stored as JSON under ``~/.pynetworkintel/cloud`` (one file per
+provider). Files are written atomically with mode 0600 from the moment they
+exist, inside a 0700 directory. Previously the file was written with the
+process umask (typically 0644) and only chmod'ed afterwards, the directory
+was left at 0755, and a corrupt file was silently replaced, which dropped
+every other stored profile.
+"""
 
 import json
 import logging
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_PROVIDERS = ("aws", "azure", "gcp")
+
+
+class CredentialStoreError(RuntimeError):
+    """A credential file exists but cannot be read safely."""
 
 
 class CloudCredentialManager:
@@ -21,7 +36,86 @@ class CloudCredentialManager:
         """
         self.config_dir = Path(config_dir or Path.home() / ".pynetworkintel" / "cloud")
         self.config_dir.mkdir(parents=True, exist_ok=True)
-        self.credentials = {}
+        try:
+            os.chmod(self.config_dir, 0o700)
+        except OSError as e:  # pragma: no cover - e.g. a directory owned by someone else
+            logger.warning(f"Could not restrict {self.config_dir} to 0700: {e}")
+        self.credentials: dict[str, Any] = {}
+
+    # -- storage helpers ----------------------------------------------
+
+    def _path(self, provider: str) -> Path:
+        if provider not in _PROVIDERS:
+            raise ValueError(f"Unknown provider {provider!r}")
+        return self.config_dir / f"{provider}.json"
+
+    def _read(self, provider: str) -> dict[str, Any]:
+        """All profiles for ``provider``; ``{}`` if the file does not exist.
+
+        Raises ``CredentialStoreError`` for unreadable/corrupt files instead
+        of treating them as empty (which made the next store wipe them).
+        """
+        path = self._path(provider)
+        if not path.exists():
+            return {}
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError) as e:
+            raise CredentialStoreError(f"Cannot read {path}: {e}") from e
+        if not isinstance(data, dict):
+            raise CredentialStoreError(f"{path} does not contain a JSON object")
+        return data
+
+    def _write(self, provider: str, data: dict[str, Any]) -> None:
+        """Atomically replace the provider file; it is 0600 from creation."""
+        path = self._path(provider)
+        fd, tmp = tempfile.mkstemp(prefix=f".{provider}.", suffix=".tmp", dir=self.config_dir)
+        try:
+            os.chmod(tmp, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+    def _store(self, provider: str, profile_name: str, entry: dict[str, Any]) -> None:
+        data = self._read(provider)
+        data[profile_name] = entry
+        self._write(provider, data)
+        logger.info(f"Stored {provider.upper()} credentials for profile: {profile_name}")
+
+    def _load(self, provider: str, profile_name: str) -> dict[str, Any] | None:
+        if not self._path(provider).exists():
+            logger.warning(
+                f"{provider.upper()} credentials file not found at {self._path(provider)}"
+            )
+            return None
+        try:
+            return self._read(provider).get(profile_name)
+        except CredentialStoreError as e:
+            logger.error(f"Failed to load {provider.upper()} credentials: {e}")
+            return None
+
+    def _profiles(self, provider: str) -> list[str]:
+        try:
+            return list(self._read(provider))
+        except CredentialStoreError as e:
+            logger.error(str(e))
+            return []
+
+    def _delete(self, provider: str, profile_name: str) -> None:
+        try:
+            data = self._read(provider)
+        except CredentialStoreError as e:
+            logger.error(f"Failed to delete {provider.upper()} profile: {e}")
+            return
+        if profile_name in data:
+            del data[profile_name]
+            self._write(provider, data)
+            logger.info(f"Deleted {provider.upper()} profile: {profile_name}")
+
+    # -- public API ---------------------------------------------------
 
     def store_aws_credentials(
         self,
@@ -31,27 +125,15 @@ class CloudCredentialManager:
         regions: list | None = None,
     ):
         """Store AWS credentials."""
-        aws_file = self.config_dir / "aws.json"
-
-        try:
-            existing = {}
-            if aws_file.exists():
-                with open(aws_file) as f:
-                    existing = json.load(f)
-        except Exception:
-            existing = {}
-
-        existing[profile_name] = {
-            "access_key_id": access_key_id,
-            "secret_access_key": secret_access_key,
-            "regions": regions or [],
-        }
-
-        with open(aws_file, "w") as f:
-            json.dump(existing, f, indent=2)
-
-        os.chmod(aws_file, 0o600)
-        logger.info(f"Stored AWS credentials for profile: {profile_name}")
+        self._store(
+            "aws",
+            profile_name,
+            {
+                "access_key_id": access_key_id,
+                "secret_access_key": secret_access_key,
+                "regions": regions or [],
+            },
+        )
 
     def store_azure_credentials(
         self,
@@ -62,201 +144,57 @@ class CloudCredentialManager:
         tenant_id: str,
     ):
         """Store Azure credentials."""
-        azure_file = self.config_dir / "azure.json"
-
-        try:
-            existing = {}
-            if azure_file.exists():
-                with open(azure_file) as f:
-                    existing = json.load(f)
-        except Exception:
-            existing = {}
-
-        existing[profile_name] = {
-            "subscription_id": subscription_id,
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "tenant_id": tenant_id,
-        }
-
-        with open(azure_file, "w") as f:
-            json.dump(existing, f, indent=2)
-
-        os.chmod(azure_file, 0o600)
-        logger.info(f"Stored Azure credentials for profile: {profile_name}")
+        self._store(
+            "azure",
+            profile_name,
+            {
+                "subscription_id": subscription_id,
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "tenant_id": tenant_id,
+            },
+        )
 
     def store_gcp_credentials(self, profile_name: str, project_id: str, credentials_path: str):
         """Store GCP credentials reference."""
-        gcp_file = self.config_dir / "gcp.json"
-
-        try:
-            existing = {}
-            if gcp_file.exists():
-                with open(gcp_file) as f:
-                    existing = json.load(f)
-        except Exception:
-            existing = {}
-
-        existing[profile_name] = {
-            "project_id": project_id,
-            "credentials_path": credentials_path,
-        }
-
-        with open(gcp_file, "w") as f:
-            json.dump(existing, f, indent=2)
-
-        os.chmod(gcp_file, 0o600)
-        logger.info(f"Stored GCP credentials for profile: {profile_name}")
+        self._store(
+            "gcp",
+            profile_name,
+            {"project_id": project_id, "credentials_path": credentials_path},
+        )
 
     def load_aws_credentials(self, profile_name: str) -> dict[str, Any] | None:
         """Load AWS credentials."""
-        aws_file = self.config_dir / "aws.json"
-
-        if not aws_file.exists():
-            logger.warning(f"AWS credentials file not found at {aws_file}")
-            return None
-
-        try:
-            with open(aws_file) as f:
-                credentials = json.load(f)
-                return credentials.get(profile_name)
-        except Exception as e:
-            logger.error(f"Failed to load AWS credentials: {e}")
-            return None
+        return self._load("aws", profile_name)
 
     def load_azure_credentials(self, profile_name: str) -> dict[str, Any] | None:
         """Load Azure credentials."""
-        azure_file = self.config_dir / "azure.json"
-
-        if not azure_file.exists():
-            logger.warning(f"Azure credentials file not found at {azure_file}")
-            return None
-
-        try:
-            with open(azure_file) as f:
-                credentials = json.load(f)
-                return credentials.get(profile_name)
-        except Exception as e:
-            logger.error(f"Failed to load Azure credentials: {e}")
-            return None
+        return self._load("azure", profile_name)
 
     def load_gcp_credentials(self, profile_name: str) -> dict[str, Any] | None:
         """Load GCP credentials."""
-        gcp_file = self.config_dir / "gcp.json"
-
-        if not gcp_file.exists():
-            logger.warning(f"GCP credentials file not found at {gcp_file}")
-            return None
-
-        try:
-            with open(gcp_file) as f:
-                credentials = json.load(f)
-                return credentials.get(profile_name)
-        except Exception as e:
-            logger.error(f"Failed to load GCP credentials: {e}")
-            return None
+        return self._load("gcp", profile_name)
 
     def get_aws_profiles(self) -> list:
         """Get list of stored AWS profiles."""
-        aws_file = self.config_dir / "aws.json"
-
-        if not aws_file.exists():
-            return []
-
-        try:
-            with open(aws_file) as f:
-                credentials = json.load(f)
-                return list(credentials.keys())
-        except Exception:
-            return []
+        return self._profiles("aws")
 
     def get_azure_profiles(self) -> list:
         """Get list of stored Azure profiles."""
-        azure_file = self.config_dir / "azure.json"
-
-        if not azure_file.exists():
-            return []
-
-        try:
-            with open(azure_file) as f:
-                credentials = json.load(f)
-                return list(credentials.keys())
-        except Exception:
-            return []
+        return self._profiles("azure")
 
     def get_gcp_profiles(self) -> list:
         """Get list of stored GCP profiles."""
-        gcp_file = self.config_dir / "gcp.json"
-
-        if not gcp_file.exists():
-            return []
-
-        try:
-            with open(gcp_file) as f:
-                credentials = json.load(f)
-                return list(credentials.keys())
-        except Exception:
-            return []
+        return self._profiles("gcp")
 
     def delete_aws_profile(self, profile_name: str):
         """Delete AWS profile."""
-        aws_file = self.config_dir / "aws.json"
-
-        if not aws_file.exists():
-            return
-
-        try:
-            with open(aws_file) as f:
-                credentials = json.load(f)
-
-            if profile_name in credentials:
-                del credentials[profile_name]
-
-                with open(aws_file, "w") as f:
-                    json.dump(credentials, f, indent=2)
-
-                logger.info(f"Deleted AWS profile: {profile_name}")
-        except Exception as e:
-            logger.error(f"Failed to delete AWS profile: {e}")
+        self._delete("aws", profile_name)
 
     def delete_azure_profile(self, profile_name: str):
         """Delete Azure profile."""
-        azure_file = self.config_dir / "azure.json"
-
-        if not azure_file.exists():
-            return
-
-        try:
-            with open(azure_file) as f:
-                credentials = json.load(f)
-
-            if profile_name in credentials:
-                del credentials[profile_name]
-
-                with open(azure_file, "w") as f:
-                    json.dump(credentials, f, indent=2)
-
-                logger.info(f"Deleted Azure profile: {profile_name}")
-        except Exception as e:
-            logger.error(f"Failed to delete Azure profile: {e}")
+        self._delete("azure", profile_name)
 
     def delete_gcp_profile(self, profile_name: str):
         """Delete GCP profile."""
-        gcp_file = self.config_dir / "gcp.json"
-
-        if not gcp_file.exists():
-            return
-
-        try:
-            with open(gcp_file) as f:
-                credentials = json.load(f)
-
-            if profile_name in credentials:
-                del credentials[profile_name]
-
-                with open(gcp_file, "w") as f:
-                    json.dump(credentials, f, indent=2)
-
-                logger.info(f"Deleted GCP profile: {profile_name}")
-        except Exception as e:
-            logger.error(f"Failed to delete GCP profile: {e}")
+        self._delete("gcp", profile_name)

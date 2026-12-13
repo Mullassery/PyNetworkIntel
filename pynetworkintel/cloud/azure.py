@@ -33,49 +33,75 @@ class AzureResource:
 class AzureDiscovery:
     """Discover and enumerate Azure resources."""
 
-    def __init__(self, subscription_id: str, client_id: str, client_secret: str, tenant_id: str):
+    def __init__(
+        self,
+        subscription_id: str,
+        client_id: str | None = None,
+        client_secret: str | None = None,
+        tenant_id: str | None = None,
+        *,
+        credential: Any = None,
+    ):
         """
         Initialize Azure discovery client.
 
         Args:
             subscription_id: Azure subscription ID
-            client_id: Azure service principal client ID
-            client_secret: Azure service principal client secret
-            tenant_id: Azure tenant ID
+            client_id / client_secret / tenant_id: a service principal. When
+                any is omitted, ``DefaultAzureCredential`` is used (Azure CLI
+                login, managed identity, environment variables...).
+            credential: a ready ``azure.identity`` credential to use as-is.
         """
         self.subscription_id = subscription_id
         self.client_id = client_id
         self.client_secret = client_secret
         self.tenant_id = tenant_id
+        self._credential = credential
         self.resources: list[AzureResource] = []
+        self._resource_index: dict[tuple[str, str], int] = {}
 
-        # Lazy import Azure SDK
         try:
-            from azure.identity import ClientSecretCredential
+            from azure.identity import ClientSecretCredential, DefaultAzureCredential
             from azure.mgmt.compute import ComputeManagementClient
             from azure.mgmt.network import NetworkManagementClient
             from azure.mgmt.rdbms.postgresql_flexibleservers import PostgreSQLManagementClient
+            from azure.mgmt.resource import ResourceManagementClient
             from azure.mgmt.storage import StorageManagementClient
 
             self.ClientSecretCredential = ClientSecretCredential
+            self.DefaultAzureCredential = DefaultAzureCredential
             self.ComputeManagementClient = ComputeManagementClient
             self.PostgreSQLManagementClient = PostgreSQLManagementClient
+            self.ResourceManagementClient = ResourceManagementClient
             self.StorageManagementClient = StorageManagementClient
             self.NetworkManagementClient = NetworkManagementClient
-            self._initialized = False
         except ImportError:
-            self._initialized = False
             logger.warning(
-                "Azure SDK not installed. Install with: pip install azure-identity azure-mgmt-compute azure-mgmt-storage"
+                'Azure SDK not installed. Install with: pip install "pynetworkintel[cloud]"'
             )
 
     def _get_credential(self):
-        """Get Azure credential."""
+        """The given credential, a service principal, or DefaultAzureCredential."""
+        if self._credential is not None:
+            return self._credential
         if not hasattr(self, "ClientSecretCredential"):
             return None
-        return self.ClientSecretCredential(
-            client_id=self.client_id, client_secret=self.client_secret, tenant_id=self.tenant_id
-        )
+        if self.client_id and self.client_secret and self.tenant_id:
+            self._credential = self.ClientSecretCredential(
+                client_id=self.client_id, client_secret=self.client_secret, tenant_id=self.tenant_id
+            )
+        else:
+            self._credential = self.DefaultAzureCredential()
+        return self._credential
+
+    def _remember(self, resource: AzureResource) -> None:
+        key = (resource.resource_type, resource.resource_id.lower())
+        position = self._resource_index.get(key)
+        if position is None:
+            self._resource_index[key] = len(self.resources)
+            self.resources.append(resource)
+        else:
+            self.resources[position] = resource
 
     def discover_virtual_machines(self) -> list[AzureResource]:
         """Discover Azure virtual machines."""
@@ -97,7 +123,9 @@ class AzureDiscovery:
                     region=vm.location,
                     name=vm.name,
                     resource_group=self._extract_resource_group(vm.id),
-                    state="active",
+                    # Provisioning state; the power state needs a per-VM
+                    # instance-view call. This used to be hardcoded "active".
+                    state=(vm.provisioning_state or "unknown").lower(),
                     tags=vm.tags or {},
                     metadata={
                         "vm_id": vm.vm_id,
@@ -107,7 +135,7 @@ class AzureDiscovery:
                     },
                 )
                 vms.append(resource)
-                self.resources.append(resource)
+                self._remember(resource)
         except Exception as e:
             logger.error(f"Failed to discover Azure VMs: {e}")
 
@@ -132,16 +160,17 @@ class AzureDiscovery:
                             region=server.location,
                             name=server.name,
                             resource_group=self._extract_resource_group(server.id),
-                            state="active",
+                            state=str(server.state or "unknown").lower(),
                             tags=server.tags or {},
                             metadata={
                                 "version": server.version,
                                 "admin_username": server.administrator_login,
+                                "fqdn": server.fully_qualified_domain_name,
                                 "sku": str(server.sku),
                             },
                         )
                         databases.append(resource)
-                        self.resources.append(resource)
+                        self._remember(resource)
                 except Exception as e:
                     logger.error(f"Failed to discover PostgreSQL servers: {e}")
         except Exception as e:
@@ -169,16 +198,19 @@ class AzureDiscovery:
                     region=account.location,
                     name=account.name,
                     resource_group=self._extract_resource_group(account.id),
-                    state="active",
+                    state=str(account.provisioning_state or "unknown").lower(),
                     tags=account.tags or {},
                     metadata={
                         "kind": account.kind,
                         "sku": str(account.sku),
                         "access_tier": account.access_tier,
+                        "allow_blob_public_access": account.allow_blob_public_access,
+                        "https_only": account.enable_https_traffic_only,
+                        "minimum_tls_version": account.minimum_tls_version,
                     },
                 )
                 storage.append(resource)
-                self.resources.append(resource)
+                self._remember(resource)
         except Exception as e:
             logger.error(f"Failed to discover storage accounts: {e}")
 
@@ -186,18 +218,16 @@ class AzureDiscovery:
 
     def discover_resource_groups(self) -> list[dict[str, Any]]:
         """Discover resource groups."""
-        if not hasattr(self, "ComputeManagementClient"):
+        if not hasattr(self, "ResourceManagementClient"):
             return []
 
         groups = []
         try:
-            from azure.mgmt.resource import ResourceManagementClient
-
             credential = self._get_credential()
             if not credential:
                 return []
 
-            resource_client = ResourceManagementClient(credential, self.subscription_id)
+            resource_client = self.ResourceManagementClient(credential, self.subscription_id)
 
             groups.extend(
                 {
@@ -278,10 +308,13 @@ class AzureDiscovery:
 
     @staticmethod
     def _extract_resource_group(resource_id: str) -> str:
-        """Extract resource group from Azure resource ID."""
-        try:
-            parts = resource_id.split("/")
-            rg_index = parts.index("resourceGroups")
-            return parts[rg_index + 1]
-        except Exception:
-            return "unknown"
+        """Resource group from an Azure resource ID.
+
+        ARM returns both ``resourceGroups`` and ``resourcegroups``; the
+        lookup used to be case-sensitive and gave "unknown" for the latter.
+        """
+        parts = (resource_id or "").split("/")
+        for index, part in enumerate(parts[:-1]):
+            if part.lower() == "resourcegroups":
+                return parts[index + 1]
+        return "unknown"
