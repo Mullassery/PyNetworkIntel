@@ -21,6 +21,34 @@ git history itself verifies.
   ranges are not (10/8 used to be flagged while 172.16/12 and 192.168/16 were not).
 
 ### Fixed
+- `devops.CICDPipelineScanner`: three regexes had alternation-precedence bugs. Any line
+  containing "log" or "print" (`docker login`, `CHANGELOG`) was reported as a secret leak,
+  `@master` matched anywhere, and GitLab artifact checks only read the `artifacts:` line.
+  Unpinned actions now means "not a full commit SHA" (tags like `@v4` count) and lists
+  the actions. Workflow injection covers GitHub's full untrusted-context list, not only
+  `pull_request.title`. Jenkins' `credentials('id')` environment helper is recognised as a
+  binding, and `${params.X}`/branch values in Groovy-interpolated `sh` steps are flagged.
+- `devops.CICDPipelineScanner.detect_supply_chain_risks`: a package was "trusted" only if
+  its name contained "official", "verified" or "signed". It now reports unpinned
+  dependencies (`unpinned_dependency`), images outside Docker Hub official/known vendor
+  registries, and images not pinned by digest (`unpinned_image`).
+- `devops.ComplianceMapper.generate_compliance_report` raised `KeyError` for any CIS match
+  (`needs_action` was not tallied), and "PCI-DSS"/"ISO 27001" never found their
+  recommendations.
+- `devops.IaCValidator`: CloudFormation YAML using `!Ref`/`!Sub`/`!GetAtt` (most real
+  templates) failed to parse; RDS subnet/parameter groups and cluster members were
+  reported as unencrypted databases; standalone `SecurityGroupIngress` and IPv6 `::/0`
+  were missed. Kubernetes checks covered only bare Pods; Deployments, StatefulSets,
+  DaemonSets, ReplicaSets, Jobs, CronJobs and init containers are now checked, and
+  NetworkPolicy detection uses the parsed manifests. Terraform open-ingress detection
+  reads `ingress {}` blocks and ingress `aws_security_group_rule`s (any list position,
+  IPv6 too) and ignores egress; `${var}` passwords are not secrets. Compose handles
+  list-form environments, long-syntax ports and bare published ports, and ignores
+  `${VAR}` interpolation.
+- `devops.SIEMIntegrator.get_integration_status` claimed `"connected"` without contacting
+  anything; it now reports `configured`/`misconfigured`/`unsupported` with
+  `verified: False` and lists missing settings. Datadog uses the v2 Logs intake and
+  honours `endpoint` for non-US1 sites. Timestamps are timezone-aware UTC.
 - `AnomalyDetector.get_anomalies()` always returned `[]`: detections that crossed the
   threshold were never recorded.
 - `BehavioralBaseline` only counted ports/services recorded through

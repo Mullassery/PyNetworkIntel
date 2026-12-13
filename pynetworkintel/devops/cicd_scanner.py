@@ -6,6 +6,23 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+#: A full 40-hex commit SHA ref (``owner/repo@<sha>``, ``git+...@<sha>``).
+_SHA_PIN = re.compile(r"@[0-9a-f]{40}\b")
+
+#: github.event fields an outside contributor controls; see GitHub's
+#: "Security hardening for GitHub Actions" untrusted-input list.
+_UNTRUSTED_GITHUB_CONTEXT = (
+    r"\$\{\{\s*github\.(?:head_ref|event\.(?:"
+    r"(?:issue|pull_request|discussion)\.(?:title|body)"
+    r"|(?:comment|review|review_comment)\.body"
+    r"|pull_request\.head\.(?:ref|label|repo\.default_branch)"
+    r"|pages\.[^}]*\.page_name"
+    r"|commits\.[^}]*\.(?:message|author\.(?:email|name))"
+    r"|head_commit\.(?:message|author\.(?:email|name))"
+    r"|workflow_run\.(?:head_branch|head_commit\.message)"
+    r"))"
+)
+
 
 class CICDPipelineScanner:
     """Scan CI/CD pipelines for security issues."""
@@ -18,34 +35,55 @@ class CICDPipelineScanner:
         """Scan GitHub Actions workflow for security issues."""
         issues = []
 
-        # Check for unsafe use of secrets
-        if re.search(r"secrets\.\w+.*echo|print|log", workflow_content):
+        # Secrets echoed/printed on the same line they are referenced. The
+        # old pattern ("secrets\.\w+.*echo|print|log") parsed as three
+        # alternatives, so any line containing "print" or "log" (login,
+        # changelog...) was reported as a secret leak.
+        secret_line = self._find_line_number(
+            workflow_content,
+            r"(?=.*secrets\.\w+)(?=.*\b(?:echo|printf?|print|cat|tee|log)\b)",
+        )
+        if secret_line:
             issues.append(
                 {
                     "type": "secret_exposure",
                     "severity": "critical",
                     "description": "Secrets may be logged to console",
-                    "line": self._find_line_number(workflow_content, r"secrets\.\w+"),
+                    "line": secret_line,
                 }
             )
 
-        # Check for untrusted input in shell commands
-        if re.search(r"\$\{\{\s*github\.event\.pull_request\.title", workflow_content):
+        # Attacker-controlled event fields interpolated with ${{ }} are
+        # expanded before the shell runs: classic workflow injection.
+        injection_line = self._find_line_number(workflow_content, _UNTRUSTED_GITHUB_CONTEXT)
+        if injection_line:
             issues.append(
                 {
                     "type": "command_injection",
                     "severity": "high",
-                    "description": "User input from PR title may be used in shell command",
+                    "description": (
+                        "Attacker-controlled github.event field (PR/issue title or body, "
+                        "comment, branch name, commit message...) is interpolated into "
+                        "the workflow; pass it through an env var instead"
+                    ),
+                    "line": injection_line,
                 }
             )
 
-        # Check for pinned actions (unpinned = security risk)
-        if re.search(r"uses:\s*[\w-]+/[\w-]+@main|@master", workflow_content):
+        # Third-party actions must be pinned to a full commit SHA. Branches
+        # (@main) and tags (@v4) can be moved by whoever controls the repo.
+        unpinned = [
+            ref
+            for ref in re.findall(r"uses:\s*['\"]?([^\s'\"#]+)", workflow_content)
+            if not ref.startswith(("./", "docker://")) and not _SHA_PIN.search(ref)
+        ]
+        if unpinned:
             issues.append(
                 {
                     "type": "unpinned_action",
                     "severity": "medium",
-                    "description": "Actions should be pinned to specific commits, not branches",
+                    "description": "Actions should be pinned to full commit SHAs, not branches or tags",
+                    "actions": unpinned,
                 }
             )
 
@@ -80,8 +118,13 @@ class CICDPipelineScanner:
                 }
             )
 
-        # Check for artifacts containing sensitive files
-        if re.search(r"artifacts:.*\.env|\.config|credentials", gitlab_ci_content):
+        # Sensitive files listed under an artifacts: block. The old pattern
+        # ("artifacts:.*\.env|\.config|credentials") parsed as alternatives
+        # and only looked at the artifacts: line itself.
+        if any(
+            re.search(r"(^|[/\s'\"-])(\.env\b|\.config\b|credentials|\.pem\b|\.key\b|id_rsa)", line)
+            for line in self._yaml_block_lines(gitlab_ci_content, "artifacts")
+        ):
             issues.append(
                 {
                     "type": "sensitive_artifacts",
@@ -90,8 +133,11 @@ class CICDPipelineScanner:
                 }
             )
 
-        # Check for unprotected deployments
-        if not re.search(r"environment:\s*name:\s*\w+", gitlab_ci_content):
+        # Deploy jobs should target a (protectable) environment; both the
+        # "environment: name" and the "environment:\n  name: x" forms count.
+        if not re.search(
+            r"^\s*environment:\s*(\S+|\n\s+name:\s*\S+)", gitlab_ci_content, re.MULTILINE
+        ):
             issues.append(
                 {
                     "type": "no_environment_protection",
@@ -112,7 +158,9 @@ class CICDPipelineScanner:
         issues = []
 
         # Check for hardcoded credentials
-        if re.search(r'password\s*=\s*["\']', jenkinsfile_content):
+        if re.search(
+            r'(?i)(password|passwd|secret|token)\s*=\s*["\'][^"\'$]+["\']', jenkinsfile_content
+        ):
             issues.append(
                 {
                     "type": "hardcoded_credentials",
@@ -121,8 +169,12 @@ class CICDPipelineScanner:
                 }
             )
 
-        # Check for unsafe shell steps
-        if re.search(r'sh\s+["\'].*\$\{BUILD_', jenkinsfile_content):
+        # Groovy-interpolated (double-quoted) sh steps that splice in build
+        # parameters or SCM-controlled values are injectable.
+        if re.search(
+            r'sh\s*\(?\s*"[^"]*\$\{?(params\.|env\.(BRANCH_NAME|CHANGE_|GIT_)|BUILD_|BRANCH_NAME|CHANGE_)',
+            jenkinsfile_content,
+        ):
             issues.append(
                 {
                     "type": "build_variable_injection",
@@ -131,8 +183,12 @@ class CICDPipelineScanner:
                 }
             )
 
-        # Check for missing credential binding
-        if "withCredentials" not in jenkinsfile_content and "credentials" in jenkinsfile_content:
+        # Credentials referenced (e.g. credentialsId) but never bound with
+        # withCredentials or the environment-block credentials('id') helper.
+        bound = "withCredentials" in jenkinsfile_content or re.search(
+            r"credentials\s*\(", jenkinsfile_content
+        )
+        if not bound and re.search(r"(?i)credential", jenkinsfile_content):
             issues.append(
                 {
                     "type": "missing_credential_binding",
@@ -152,17 +208,18 @@ class CICDPipelineScanner:
         """Detect supply chain attack risks."""
         risks = []
 
-        # Check for external dependencies
+        # Dependencies that are not pinned to an exact version or hash can
+        # change underneath the pipeline (dependency confusion, takeover).
         dependencies = pipeline_config.get("dependencies", [])
         risks.extend(
             {
-                "type": "untrusted_dependency",
+                "type": "unpinned_dependency",
                 "dependency": dep,
                 "severity": "high",
-                "recommendation": "Verify package source and maintainer",
+                "recommendation": "Pin to an exact version and verify hashes",
             }
             for dep in dependencies
-            if not self._is_trusted_package(dep)
+            if not self._is_pinned_package(dep)
         )
 
         # Check for external container images
@@ -176,6 +233,16 @@ class CICDPipelineScanner:
             }
             for image in images
             if not self._is_official_image(image)
+        )
+        risks.extend(
+            {
+                "type": "unpinned_image",
+                "image": image,
+                "severity": "medium",
+                "recommendation": "Pin images by @sha256 digest",
+            }
+            for image in images
+            if "@sha256:" not in image
         )
 
         return {
@@ -221,13 +288,51 @@ class CICDPipelineScanner:
         ]
 
     @staticmethod
-    def _is_trusted_package(package_name: str) -> bool:
-        """Check if package is from trusted source."""
-        trusted_sources = ["official", "verified", "signed"]
-        return any(source in package_name.lower() for source in trusted_sources)
+    def _yaml_block_lines(content: str, key: str) -> list[str]:
+        """Lines of every ``key:`` block: the key line plus deeper-indented lines."""
+        lines = content.split("\n")
+        out: list[str] = []
+        for i, line in enumerate(lines):
+            m = re.match(rf"^(\s*){re.escape(key)}:", line)
+            if not m:
+                continue
+            indent = len(m.group(1))
+            out.append(line)
+            for nxt in lines[i + 1 :]:
+                if nxt.strip() and len(nxt) - len(nxt.lstrip()) <= indent:
+                    break
+                out.append(nxt)
+        return out
+
+    @staticmethod
+    def _is_pinned_package(spec: str) -> bool:
+        """True for exact pins: ``pkg==1.2.3``, ``pkg@1.2.3``, ``--hash=``, or a commit SHA."""
+        spec = spec.strip()
+        return bool(
+            "--hash=" in spec
+            or re.search(r"===?\s*[\w.]+$", spec)
+            or re.search(r"@\d[\w.+-]*$", spec)  # npm-style name@1.2.3
+            or _SHA_PIN.search(spec)
+        )
 
     @staticmethod
     def _is_official_image(image_name: str) -> bool:
-        """Check if container image is official."""
-        official_registries = ["docker.io/library", "gcr.io/distroless", "amazon/aws-lambda"]
-        return any(reg in image_name for reg in official_registries)
+        """Docker Hub official images and well-known vendor base images.
+
+        Official Docker Hub images have no namespace (``python:3.12``) or the
+        explicit ``docker.io/library/`` / ``library/`` prefix.
+        """
+        name = image_name.split("@", 1)[0]
+        first = name.split("/", 1)[0]
+        if "/" not in name:
+            return True
+        if name.startswith(("library/", "docker.io/library/", "index.docker.io/library/")):
+            return True
+        trusted_prefixes = (
+            "gcr.io/distroless/",
+            "mcr.microsoft.com/",
+            "public.ecr.aws/docker/library/",
+            "registry.k8s.io/",
+            "cgr.dev/chainguard/",
+        )
+        return name.startswith(trusted_prefixes) and "." in first

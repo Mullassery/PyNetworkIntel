@@ -1,8 +1,8 @@
 """SIEM integration for centralized logging and alerting."""
 
 import logging
-from datetime import datetime
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, ClassVar
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ class SIEMIntegrator:
             "device_id": device_id,
             "cve_id": vulnerability.get("cve_id"),
             "description": vulnerability.get("description"),
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "source": "pynetworkintel",
         }
 
@@ -65,7 +65,7 @@ class SIEMIntegrator:
             "change_type": change.get("type"),
             "old_value": change.get("old_value"),
             "new_value": change.get("new_value"),
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "source": "pynetworkintel",
         }
 
@@ -79,7 +79,7 @@ class SIEMIntegrator:
             "anomaly_type": anomaly.get("type"),
             "anomaly_score": anomaly.get("score"),
             "description": anomaly.get("description"),
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "source": "pynetworkintel",
         }
 
@@ -89,7 +89,7 @@ class SIEMIntegrator:
     def _format_for_siem(data: dict[str, Any]) -> dict[str, Any]:
         """Format data for SIEM ingestion."""
         return {
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
             "source": "pynetworkintel",
             "event": data,
         }
@@ -134,7 +134,7 @@ class SIEMIntegrator:
                 ).decode()
                 headers["Authorization"] = f"Basic {auth}"
 
-            index_name = "pynetworkintel-" + datetime.utcnow().strftime("%Y.%m.%d")
+            index_name = "pynetworkintel-" + datetime.now(timezone.utc).strftime("%Y.%m.%d")
 
             response = requests.post(
                 f"{self.endpoint}/{index_name}/_doc", json=data, headers=headers, timeout=10
@@ -146,7 +146,12 @@ class SIEMIntegrator:
             return False
 
     def _send_to_datadog(self, data: dict[str, Any]) -> bool:
-        """Send data to Datadog."""
+        """Send data to Datadog's v2 Logs intake.
+
+        ``endpoint`` selects the Datadog site's intake host (e.g.
+        ``https://http-intake.logs.datadoghq.eu``); when empty, US1 is used.
+        The legacy ``/v1/input`` path was previously hardcoded to US1.
+        """
         try:
             import requests
 
@@ -155,14 +160,15 @@ class SIEMIntegrator:
                 "DD-API-KEY": self.credentials.get("api_key"),
             }
 
+            base = (self.endpoint or "https://http-intake.logs.datadoghq.com").rstrip("/")
             response = requests.post(
-                "https://http-intake.logs.datadoghq.com/v1/input",
-                json=data,
+                f"{base}/api/v2/logs",
+                json=[{"ddsource": "pynetworkintel", "message": data}],
                 headers=headers,
                 timeout=10,
             )
 
-            return response.status_code == 200
+            return response.status_code in (200, 202)
         except Exception as e:
             logger.error(f"Failed to send to Datadog: {e}")
             return False
@@ -171,14 +177,38 @@ class SIEMIntegrator:
         """Send data to Splunk via HEC (HTTP Event Collector)."""
         return self._send_to_splunk(data)
 
+    _SUPPORTED: ClassVar[dict[str, str]] = {
+        "splunk": "Splunk",
+        "splunk_enterprise": "Splunk",
+        "elk": "Elasticsearch/ELK",
+        "datadog": "Datadog",
+    }
+
     def get_integration_status(self) -> dict[str, Any]:
-        """Check SIEM integration status."""
-        try:
-            if self.siem_type == "splunk":
-                return {"status": "connected", "siem": "Splunk"}
-            elif self.siem_type == "elk":
-                return {"status": "connected", "siem": "Elasticsearch/ELK"}
-            else:
-                return {"status": "connected", "siem": self.siem_type}
-        except Exception as e:
-            return {"status": "failed", "error": str(e)}
+        """Report whether this integration is configured.
+
+        This does not contact the SIEM (it used to claim ``"connected"``
+        without doing so). A successful ``send_*`` call is the only proof of
+        connectivity; ``verified`` is always ``False`` here.
+        """
+        siem = self._SUPPORTED.get(self.siem_type)
+        if siem is None:
+            return {"status": "unsupported", "siem": self.siem_type, "verified": False}
+        missing = [
+            key
+            for key in {
+                "splunk": ["hec_token"],
+                "splunk_enterprise": ["hec_token"],
+                "elk": [],
+                "datadog": ["api_key"],
+            }[self.siem_type]
+            if not self.credentials.get(key)
+        ]
+        if self.siem_type in ("splunk", "splunk_enterprise", "elk") and not self.endpoint:
+            missing.insert(0, "endpoint")
+        return {
+            "status": "misconfigured" if missing else "configured",
+            "siem": siem,
+            "verified": False,
+            **({"missing": missing} if missing else {}),
+        }

@@ -5,7 +5,45 @@ import logging
 import re
 from typing import Any
 
+import yaml
+
 logger = logging.getLogger(__name__)
+
+#: Kinds whose pods are described by ``spec.template.spec`` (or, for
+#: CronJob, ``spec.jobTemplate.spec.template.spec``).
+_POD_TEMPLATE_KINDS = {
+    "Deployment",
+    "StatefulSet",
+    "DaemonSet",
+    "ReplicaSet",
+    "ReplicationController",
+    "Job",
+}
+
+_OPEN_CIDR = re.compile(r'"(0\.0\.0\.0/0|::/0)"')
+
+
+class _CloudFormationLoader(yaml.SafeLoader):
+    """SafeLoader that accepts CloudFormation short-form intrinsics.
+
+    ``!Ref``, ``!Sub``, ``!GetAtt``... are not standard YAML tags, so plain
+    ``yaml.safe_load`` rejected nearly every real template. They are loaded
+    as their long form (``{"Ref": ...}``, ``{"Fn::Sub": ...}``).
+    """
+
+
+def _cfn_intrinsic(loader: yaml.SafeLoader, tag_suffix: str, node: yaml.Node) -> Any:
+    if isinstance(node, yaml.ScalarNode):
+        value: Any = loader.construct_scalar(node)
+    elif isinstance(node, yaml.SequenceNode):
+        value = loader.construct_sequence(node, deep=True)
+    else:
+        value = loader.construct_mapping(node, deep=True)
+    key = "Ref" if tag_suffix == "Ref" else f"Fn::{tag_suffix}"
+    return {key: value}
+
+
+_CloudFormationLoader.add_multi_constructor("!", _cfn_intrinsic)
 
 
 class IaCValidator:
@@ -20,7 +58,8 @@ class IaCValidator:
         issues = []
 
         # Check for exposed database passwords
-        if re.search(r'password\s*=\s*["\']{1}[^"\']*["\']{1}', tf_content):
+        # A quoted literal; "${var.x}" interpolations and "" are not secrets.
+        if re.search(r'(?i)\bpassword\s*=\s*"(?!\$\{)[^"]+"', tf_content):
             issues.append(
                 {
                     "type": "hardcoded_secret",
@@ -55,8 +94,10 @@ class IaCValidator:
                 }
             )
 
-        # Check for security group with 0.0.0.0/0
-        if re.search(r'cidr_blocks\s*=\s*\["0\.0\.0\.0/0"\]', tf_content):
+        # Ingress open to the world (IPv4 or IPv6), in an inline ingress {}
+        # block or an aws_security_group_rule of type "ingress". Egress to
+        # 0.0.0.0/0 is normal and not reported.
+        if any(_OPEN_CIDR.search(block) for block in self._terraform_ingress_blocks(tf_content)):
             issues.append(
                 {
                     "type": "overly_permissive_sg",
@@ -91,23 +132,31 @@ class IaCValidator:
         issues = []
 
         try:
-            if cf_content.startswith("{"):
+            if cf_content.lstrip().startswith("{"):
                 template = json.loads(cf_content)
             else:
-                import yaml
-
-                template = yaml.safe_load(cf_content)
+                template = yaml.load(cf_content, Loader=_CloudFormationLoader)
         except Exception:
             return {"error": "Failed to parse CloudFormation template"}
+        if not isinstance(template, dict):
+            return {"error": "Failed to parse CloudFormation template"}
 
-        resources = template.get("Resources", {})
+        resources = template.get("Resources") or {}
 
         for resource_name, resource_config in resources.items():
             resource_type = resource_config.get("Type", "")
-            properties = resource_config.get("Properties", {})
+            properties = resource_config.get("Properties") or {}
 
-            # Check RDS for encryption
-            if "RDS" in resource_type and not properties.get("StorageEncrypted"):
+            # Storage encryption applies to DB instances and clusters only (not
+            # subnet/parameter groups). A cluster member inherits encryption
+            # from its cluster, so instances with DBClusterIdentifier are skipped.
+            if (
+                resource_type == "AWS::RDS::DBCluster"
+                or (
+                    resource_type == "AWS::RDS::DBInstance"
+                    and "DBClusterIdentifier" not in properties
+                )
+            ) and not properties.get("StorageEncrypted"):
                 issues.append(
                     {
                         "type": "unencrypted_database",
@@ -132,19 +181,25 @@ class IaCValidator:
                     }
                 )
 
-            # Check for ingress from 0.0.0.0/0
-            if "SecurityGroup" in resource_type:
-                ingress_rules = properties.get("SecurityGroupIngress", [])
-                issues.extend(
-                    {
-                        "type": "overly_permissive_sg",
-                        "severity": "high",
-                        "resource": resource_name,
-                        "description": "Security group allows all ingress",
-                    }
-                    for rule in ingress_rules
-                    if rule.get("CidrIp") == "0.0.0.0/0"
-                )
+            # Ingress from anywhere: inline rules on a SecurityGroup, or a
+            # standalone SecurityGroupIngress resource; IPv4 and IPv6.
+            if resource_type == "AWS::EC2::SecurityGroup":
+                ingress_rules = properties.get("SecurityGroupIngress") or []
+            elif resource_type == "AWS::EC2::SecurityGroupIngress":
+                ingress_rules = [properties]
+            else:
+                ingress_rules = []
+            issues.extend(
+                {
+                    "type": "overly_permissive_sg",
+                    "severity": "high",
+                    "resource": resource_name,
+                    "description": "Security group allows all ingress",
+                }
+                for rule in ingress_rules
+                if isinstance(rule, dict)
+                and (rule.get("CidrIp") == "0.0.0.0/0" or rule.get("CidrIpv6") == "::/0")
+            )
 
         return {
             "iac_tool": "CloudFormation",
@@ -158,36 +213,40 @@ class IaCValidator:
         issues = []
 
         try:
-            import yaml
-
-            manifests = list(yaml.safe_load_all(manifest_content))
+            manifests = [m for m in yaml.safe_load_all(manifest_content) if m]
         except Exception:
             return {"error": "Failed to parse Kubernetes manifests"}
 
+        has_network_policy = any(
+            isinstance(m, dict) and m.get("kind") == "NetworkPolicy" for m in manifests
+        )
+
         for manifest in manifests:
-            if not manifest:
+            if not isinstance(manifest, dict):
                 continue
-
             kind = manifest.get("kind", "")
-            spec = manifest.get("spec", {})
+            name = (manifest.get("metadata") or {}).get("name")
+            pod_spec = self._pod_spec(manifest)
 
-            # Check Pod Security Policy
-            if kind == "Pod":
-                containers = spec.get("containers", [])
+            # Pod-level checks apply to bare Pods and to every workload that
+            # carries a pod template (previously only kind: Pod was checked).
+            if pod_spec is not None:
+                containers = list(pod_spec.get("containers") or []) + list(
+                    pod_spec.get("initContainers") or []
+                )
                 for container in containers:
-                    # Check for privileged mode
-                    sec_context = container.get("securityContext", {})
+                    sec_context = container.get("securityContext") or {}
                     if sec_context.get("privileged"):
                         issues.append(
                             {
                                 "type": "privileged_container",
                                 "severity": "critical",
-                                "resource": manifest.get("metadata", {}).get("name"),
+                                "resource": name,
+                                "container": container.get("name"),
                                 "description": "Container runs in privileged mode",
                             }
                         )
 
-                    # Check for read-only filesystem
                     if not sec_context.get("readOnlyRootFilesystem"):
                         issues.append(
                             {
@@ -198,8 +257,7 @@ class IaCValidator:
                             }
                         )
 
-                    # Check for resource limits
-                    if not container.get("resources", {}).get("limits"):
+                    if not (container.get("resources") or {}).get("limits"):
                         issues.append(
                             {
                                 "type": "no_resource_limits",
@@ -209,13 +267,12 @@ class IaCValidator:
                             }
                         )
 
-            # Check for NetworkPolicy
-            if kind == "Deployment" and not self._has_network_policy(manifest_content):
+            if kind in _POD_TEMPLATE_KINDS | {"CronJob"} and not has_network_policy:
                 issues.append(
                     {
                         "type": "missing_network_policy",
                         "severity": "medium",
-                        "resource": manifest.get("metadata", {}).get("name"),
+                        "resource": name,
                         "description": "No network policy defined",
                     }
                 )
@@ -232,13 +289,13 @@ class IaCValidator:
         issues = []
 
         try:
-            import yaml
-
             compose = yaml.safe_load(compose_content)
         except Exception:
             return {"error": "Failed to parse Docker Compose"}
+        if not isinstance(compose, dict):
+            return {"error": "Failed to parse Docker Compose"}
 
-        services = compose.get("services", {})
+        services = compose.get("services") or {}
 
         for service_name, service_config in services.items():
             # Check for privileged mode
@@ -252,24 +309,24 @@ class IaCValidator:
                     }
                 )
 
-            # Check for host port binding
-            ports = service_config.get("ports", [])
-            for port in ports:
-                if isinstance(port, str) and ":" in port:
-                    host_port = port.split(":")[0]
-                    if host_port == "0.0.0.0" or not host_port.startswith("127"):
-                        issues.append(
-                            {
-                                "type": "public_port_binding",
-                                "severity": "high",
-                                "service": service_name,
-                                "port": port,
-                                "description": "Service exposes port publicly",
-                            }
-                        )
+            # Ports published on every host interface. Short syntax
+            # "8080:80" / "80" and long syntax {published, host_ip} both
+            # count; binding to 127.0.0.1 / ::1 does not.
+            issues.extend(
+                {
+                    "type": "public_port_binding",
+                    "severity": "high",
+                    "service": service_name,
+                    "port": port,
+                    "description": "Service exposes port publicly",
+                }
+                for port in service_config.get("ports") or []
+                if self._compose_port_is_public(port)
+            )
 
-            # Check for environment secrets
-            environment = service_config.get("environment", {})
+            # Literal secrets in environment (mapping or KEY=VALUE list form).
+            # Empty values and ${VAR} interpolation come from the host
+            # environment, so they are not hardcoded.
             issues.extend(
                 {
                     "type": "hardcoded_secret",
@@ -278,8 +335,10 @@ class IaCValidator:
                     "variable": key,
                     "description": "Secret hardcoded in environment",
                 }
-                for key in environment
-                if any(secret in key.lower() for secret in ["password", "secret", "token", "key"])
+                for key, value in self._compose_environment(service_config.get("environment"))
+                if re.search(r"(?i)(password|passwd|secret|token|api_?key|private_?key)", key)
+                and value not in (None, "")
+                and not re.fullmatch(r"\$\{?[A-Za-z_][A-Za-z0-9_]*(:?[-?][^}]*)?\}?", str(value))
             )
 
         return {
@@ -336,8 +395,51 @@ class IaCValidator:
         return plan
 
     @staticmethod
-    def _has_network_policy(manifest_content: str) -> bool:
-        """Check if manifest includes NetworkPolicy."""
-        return (
-            "kind: NetworkPolicy" in manifest_content or "kind: NetworkPolicy" in manifest_content
-        )
+    def _pod_spec(manifest: dict[str, Any]) -> dict[str, Any] | None:
+        """The pod spec of a Pod or of a workload's pod template, else None."""
+        kind = manifest.get("kind")
+        spec = manifest.get("spec") or {}
+        if kind == "Pod":
+            return spec
+        if kind == "CronJob":
+            spec = ((spec.get("jobTemplate") or {}).get("spec")) or {}
+            return (spec.get("template") or {}).get("spec") or {}
+        if kind in _POD_TEMPLATE_KINDS:
+            return (spec.get("template") or {}).get("spec") or {}
+        return None
+
+    @staticmethod
+    def _terraform_ingress_blocks(tf_content: str) -> list[str]:
+        """Bodies of ``ingress { ... }`` blocks and ingress security-group rules."""
+        blocks = []
+        for m in re.finditer(
+            r'\bingress\s*\{|resource\s+"aws_security_group_rule"\s+"[^"]*"\s*\{', tf_content
+        ):
+            depth, i = 1, m.end()
+            while i < len(tf_content) and depth:
+                depth += {"{": 1, "}": -1}.get(tf_content[i], 0)
+                i += 1
+            body = tf_content[m.end() : i - 1]
+            if m.group(0).startswith("ingress") or re.search(r'\btype\s*=\s*"ingress"', body):
+                blocks.append(body)
+        return blocks
+
+    @staticmethod
+    def _compose_port_is_public(port: Any) -> bool:
+        local = ("127.", "localhost", "::1", "[::1]")
+        if isinstance(port, dict):
+            host_ip = str(port.get("host_ip") or "")
+            return "published" in port and not host_ip.startswith(local)
+        # "80" or 80 publishes to a random host port on all interfaces;
+        # "0.0.0.0:8080:80" and "8080:80" publish on all interfaces too.
+        return not str(port).startswith(local)
+
+    @staticmethod
+    def _compose_environment(env: Any) -> list[tuple[str, Any]]:
+        if isinstance(env, dict):
+            return [(str(k), v) for k, v in env.items()]
+        pairs = []
+        for item in env or []:
+            key, sep, value = str(item).partition("=")
+            pairs.append((key, value if sep else None))
+        return pairs

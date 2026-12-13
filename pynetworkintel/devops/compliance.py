@@ -1,6 +1,7 @@
 """Compliance framework mapping and reporting."""
 
 import logging
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -183,19 +184,23 @@ class ComplianceMapper:
     ) -> dict[str, Any]:
         """Generate compliance report for findings."""
         mapped_findings = []
-        compliance_status = {"compliant": 0, "non_compliant": 0, "needs_review": 0}
+        # CIS mappings report "needs_action"; it used to be missing here,
+        # so any CIS report with a match raised KeyError.
+        compliance_status = {
+            "compliant": 0,
+            "non_compliant": 0,
+            "needs_review": 0,
+            "needs_action": 0,
+        }
+        mapper = {
+            "pci_dss": self.map_to_pci_dss,
+            "hipaa": self.map_to_hipaa,
+            "iso27001": self.map_to_iso27001,
+            "cis": self.map_to_cis_controls,
+        }.get(self._framework_key(framework))
 
         for finding in findings:
-            if framework.upper() == "PCI-DSS":
-                mappings = self.map_to_pci_dss(finding)
-            elif framework.upper() == "HIPAA":
-                mappings = self.map_to_hipaa(finding)
-            elif framework.upper() == "ISO27001":
-                mappings = self.map_to_iso27001(finding)
-            elif framework.upper() == "CIS":
-                mappings = self.map_to_cis_controls(finding)
-            else:
-                mappings = []
+            mappings = mapper(finding) if mapper else []
 
             for mapping in mappings:
                 mapped_findings.append(
@@ -207,7 +212,7 @@ class ComplianceMapper:
                 )
 
                 status = mapping.get("status", "needs_review")
-                compliance_status[status] += 1
+                compliance_status[status] = compliance_status.get(status, 0) + 1
 
         total_issues = sum(compliance_status.values())
         compliance_percentage = (
@@ -269,7 +274,13 @@ class ComplianceMapper:
         }
 
     @staticmethod
-    def _get_framework_recommendations(framework: str) -> list[str]:
+    def _framework_key(framework: str) -> str:
+        """Normalise "PCI-DSS", "pci dss", "ISO 27001", "iso-27001"... to one key."""
+        key = re.sub(r"[\s-]+", "_", framework.strip().lower())
+        return {"pcidss": "pci_dss", "iso_27001": "iso27001"}.get(key, key)
+
+    @classmethod
+    def _get_framework_recommendations(cls, framework: str) -> list[str]:
         """Get recommendations for compliance framework."""
         recommendations = {
             "pci_dss": [
@@ -303,7 +314,7 @@ class ComplianceMapper:
         }
 
         return recommendations.get(
-            framework.lower(),
+            cls._framework_key(framework),
             [
                 "Review framework requirements",
                 "Conduct gap analysis",
