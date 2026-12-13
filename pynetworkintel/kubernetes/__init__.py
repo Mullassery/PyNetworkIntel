@@ -3,10 +3,10 @@
 Real, working code - clusters are network infrastructure, so this is a
 natural extension of "network intelligence." The `kubernetes` Python client
 is lazy-imported and NOT part of the core install; the `kubernetes` extra
-(`pip install pynetworkintel[kubernetes]`) pulls it in. Lighter test
-coverage than the core discovery/analysis path - see
-tests/test_kubernetes.py (pure-logic helpers only; live cluster calls are
-not exercised).
+(`pip install pynetworkintel[kubernetes]`) pulls it in.
+tests/test_kubernetes.py covers the analyzers with a stub client and
+tests/test_kubernetes_real_models.py with the real client's models; live
+clusters are not contacted in CI.
 """
 
 from .discovery import KubernetesDiscovery

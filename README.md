@@ -107,9 +107,10 @@ only on networks you are authorized to test.
   webhook alert channels (`pynetworkintel.reporting`, `pynetworkintel.alerts`).
 - **Optional AI summary** — a plain-English findings summary via the Anthropic
   API, only when `--summarize` / `summarize=True` is used.
-- **Shipped extensions** — cloud, Kubernetes, IoT, statistical-baseline ("ml"),
-  and DevOps/IaC static-scanning modules (real, but lighter-tested — see
-  [Module status](#module-status)).
+- **Python-API extensions** — cloud (AWS/Azure/GCP), Kubernetes, IoT/OT,
+  statistical baselines (`pynetworkintel.baselines`), and DevOps/IaC static
+  scanning. Regression-tested with mocked SDKs (94–100% coverage), but not
+  wired into the CLI — see [Module status](#module-status).
 
 ## Who it's for / Use cases
 
@@ -139,15 +140,17 @@ only on networks you are authorized to test.
   The optional summary is still a live Anthropic call.
 - **Not benchmarked.** There is no committed benchmark script or results file,
   so no throughput/latency numbers are claimed here.
-- **Not uniformly hardened.** Several shipped modules have thin test coverage
-  (see [Module status](#module-status)); the core scan → analyze → topology path
-  is where the meaningful coverage lives.
+- **Not uniformly hardened.** Several core modules (CLI, dashboard,
+  reporting) have thin test coverage (see [Module status](#module-status)).
+  The extensions are well covered by mocked-SDK tests but have not been run
+  against live cloud accounts, clusters or OT devices in CI.
 
 ## Project status
 
-**Beta (v1.5.0).** The core discovery → analysis → topology → reporting path is
-implemented and tested. The `cloud`, `kubernetes`, `iot`, `ml`, and `devops`
-extensions ship but are lighter-tested. `enterprise` and `architect` are excluded
+**Beta (v1.9.1).** The core discovery → analysis → topology → reporting path is
+implemented and tested. The `cloud`, `kubernetes`, `iot`, `baselines`, and
+`devops` extensions ship as Python APIs with mocked-SDK regression tests
+(`pynetworkintel.ml` remains as a deprecated alias of `baselines`). `enterprise` and `architect` are excluded
 from the distributed package. See [docs/internal/ROADMAP_HONEST.md](docs/internal/ROADMAP_HONEST.md) for the
 current honest status and [CLAUDE.md](CLAUDE.md) for an accurate architecture
 description.
@@ -247,7 +250,8 @@ Being direct about what is tested vs. real-but-lighter-tested vs. not shipped:
 | `discovery/scanner` | **Core, tested** | ~64% coverage; XML parsing, target validation, per-record error isolation covered. |
 | `core`, `discovery/ssh_config`, `analysis/llm` | **Core, partially tested** | 34–48% coverage; security-relevant paths covered by `tests/test_security.py`. |
 | `cli`, `dashboard`, `scheduler`, `alerts`, `changes`, `reporting` | **Core, thin coverage** | 10–52% coverage; `reporting.py` is ~10%. |
-| `cloud`, `kubernetes`, `iot`, `ml`, `devops` | Shipped, lighter-tested | Real code, lazy-imported SDKs; 11–45% coverage. The `ml` module is `statistics`-based, not a trained model. |
+| `cloud`, `kubernetes`, `iot`, `baselines`, `devops` | Shipped, Python API only | 94–100% coverage with mocked SDKs; `tests/test_cloud_real_sdks.py` and `tests/test_kubernetes_real_models.py` check against the real SDK object models when the `cloud`/`kubernetes` extras are installed. Not exercised against live accounts, clusters or devices. Not used by the CLI. |
+| `ml` | Deprecated alias | Re-exports `baselines` with a `DeprecationWarning`. The baselines are `statistics`-based (z-scores, profiles, rate estimates), not trained models — hence the rename. |
 | `enterprise`, `architect` | **Not shipped** | Excluded from the package in `pyproject.toml`; enterprise-platform scope, unrelated to network discovery. |
 
 ## Security

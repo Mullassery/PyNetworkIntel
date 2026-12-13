@@ -30,8 +30,35 @@ git history itself verifies.
   `connack_code` and `broker_version` per broker.
 - `iot.ProtocolAnalyzer` knows DNP3 and EtherNet/IP; analyzers accept `IoTDevice`
   objects from discovery as well as dicts.
+- `cloud.AWSDiscovery` keys are optional (profile, session token, injected `session`, or
+  boto3's default chain), regions default to those enabled on the account, and
+  `cloud.AzureDiscovery` / `GCPDiscovery` accept ready credentials and fall back to
+  `DefaultAzureCredential` / Application Default Credentials.
+- `cloud.CloudCorrelationEngine.add_resource(cloud, resource)` accepts discovery
+  dataclasses and links resources sharing a VPC, network or resource group, so
+  `detect_resource_clusters` returns clusters.
 
 ### Fixed
+- `cloud.AWSDiscovery` built a session from the supplied keys but made every call through
+  boto3's default session, so it scanned whatever account the environment pointed at.
+  `describe_*` calls now paginate (only the first page was read), resources are not
+  duplicated on repeat discovery, and legacy S3 location `EU` maps to `eu-west-1`.
+- `cloud.GCPDiscovery` imported `google.cloud.sql_v1`, which no supported package
+  provides, so with the `cloud` extra installed it still reported "not installed" and
+  found nothing. Cloud SQL is now read from the Cloud SQL Admin REST API (paginated).
+  Compute, firewall and network fields used the wrong proto names (`network_ip`,
+  `i_p_protocol`, `ipv4_range`) and raised for every object, and aggregated instance
+  listings stopped after one page. `credentials_path` no longer sets
+  `GOOGLE_APPLICATION_CREDENTIALS` for the whole process.
+- `cloud.AzureDiscovery` reported every resource as `"active"` (now the provisioning or
+  server state) and parsed lowercase `resourcegroups` IDs as `"unknown"`.
+- `cloud.CloudCorrelationEngine` merged unrelated hosts across clouds that shared a
+  private IP, merged different same-named resources within one cloud, listed cluster IPs
+  twice, and raised `KeyError` for clouds other than AWS/Azure/GCP.
+- `cloud.CloudCredentialManager` wrote secrets with the process umask before tightening
+  them to 0600, left the directory world-readable, and treated a corrupt credentials file
+  as empty, so the next store erased every other profile. Writes are now atomic and 0600
+  from creation, the directory is 0700, and corrupt files raise `CredentialStoreError`.
 - `kubernetes.RBACAnalyzer`, `NetworkPolicyAnalyzer` and `ContainerSecurityAnalyzer` never
   loaded a kubeconfig, so against a real cluster they returned `[]` unless a
   `KubernetesDiscovery` had already loaded the global config in the same process.

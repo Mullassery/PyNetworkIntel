@@ -2,10 +2,9 @@
 
 Real, working code and squarely core - "everything connected to your
 network" explicitly includes IoT/industrial devices, and this module uses
-plain sockets (no external SDK) to probe for them. Lighter test coverage
-than the primary nmap-based discovery path - see tests/test_iot.py for
-protocol/vulnerability logic coverage (live socket probing against real
-devices is not exercised in CI).
+plain sockets to probe for them (MQTT broker details need the `iot` extra,
+paho-mqtt). tests/test_iot.py covers discovery with patched sockets plus
+the protocol and vulnerability logic; real devices are not probed in CI.
 """
 
 from .discovery import IoTDeviceDiscovery

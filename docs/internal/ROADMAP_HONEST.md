@@ -210,7 +210,13 @@ CI job now runs `black --check pynetworkintel/` as a blocking step, and
 `ruff check pynetworkintel/` is clean again after modernizing
 `pynetworkintel/sarif.py`.
 
-### 2.4 23 bare `except:` clauses
+### 2.4 ~~23 bare `except:` clauses~~ - RESOLVED (2026-12-13)
+
+`ruff check --isolated --select E722 pynetworkintel/` is clean. The
+extension modules listed below were rewritten with specific handling
+during the 2026-12-13 extensions pass (see section 5). The original
+finding is kept for history:
+
 
 `ruff check pynetworkintel/ --select E722` finds 23 bare-except clauses,
 all in the "lighter-tested" modules (already disclosed as such in
@@ -281,7 +287,8 @@ version without dedicated testing.
   look like symptoms of genuinely incomplete features, not dead code that
   can be mechanically deleted - removing the assignment without addressing
   the underlying no-op would just silence the lint warning.
-- **5 remaining `F401` unused imports** in conditional/optional-dependency
+- ~~**5 remaining `F401` unused imports**~~ (clean as of 2026-12-13 under
+  `ruff check --isolated --select F401`) in conditional/optional-dependency
   `try`/`except ImportError` blocks (e.g. `pynetworkintel/iot/discovery.py`
   importing `paho.mqtt.client` just to probe availability) - these are
   intentional feature-detection patterns, not left as auto-fixed since
@@ -356,3 +363,19 @@ version without dedicated testing.
   end-to-end after fixes; confirmed no crash.
 - Grepped for hardcoded credentials/API keys/private keys/`.env` files
   across the tree - none found.
+- **2026-12-13 extensions pass** (`cloud`, `kubernetes`, `iot`, `devops`,
+  `ml` -> `baselines`): coverage went from 11-45% to 94-100%, using mocked
+  SDKs, plus real-object-model tests (`tests/test_cloud_real_sdks.py`,
+  `tests/test_kubernetes_real_models.py`). These ran against the real
+  `cloud`/`kubernetes` extras in a scratch venv; CI now installs both
+  extras. Real bugs fixed along the way, all listed in CHANGELOG
+  [Unreleased]:
+  - AWS calls ignored the supplied keys.
+  - GCP was dead even with the extra installed, because of a
+    nonexistent `sql_v1` import and wrong proto field names.
+  - The NetworkPolicy analyzer raised on every ingress rule (`_from`).
+  - IoT risk could never leave "low".
+  - The credential store wiped corrupt files.
+  - Several CI/IaC regex precedence bugs.
+  Not done: no live cloud account, cluster or OT device was contacted, and
+  these modules are still Python-API only (the CLI does not expose them).

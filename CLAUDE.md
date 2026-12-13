@@ -1,6 +1,6 @@
 # PyNetworkIntel: Network Discovery, Topology Mapping & Vulnerability Scanning
 
-**Status:** v1.4.0 | **License:** Apache License 2.0
+**Status:** v1.9.1 | **License:** Apache License 2.0
 
 This file documents what the codebase actually does, for engineers (human
 or AI) working on it. Previous versions of this file made claims that did
@@ -140,9 +140,12 @@ standardization pass:
 - `cli.py`, `dashboard.py`, `scheduler.py`, `alerts.py`, `changes.py`,
   `reporting.py`: 10-52% - thin. `reporting.py` is 10%.
 
-`cloud/`, `kubernetes/`, `iot/`, `ml/`, `devops/` are real, working, but
-lighter-tested extensions shipped in the package (11-45% coverage) - see
-their module docstrings for what's covered.
+`cloud/`, `kubernetes/`, `iot/`, `baselines/`, `devops/` are shipped
+Python-API extensions (not used by the CLI), regression-tested with mocked
+SDKs at 94-100% coverage as of 2026-12-13; the `*_real_*` test files check
+them against the real SDK object models when the extras are installed.
+`ml/` is a deprecated alias that re-exports `baselines/` (the code is
+statistical, not machine learning).
 
 `enterprise/` and `architect/` are **not shipped** in the distributed
 package (excluded in `pyproject.toml`'s `[tool.setuptools] packages`) - see
