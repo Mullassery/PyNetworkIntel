@@ -71,10 +71,6 @@ class BehavioralBaseline:
             },
         )
 
-        if device_id in self.baselines:
-            baseline = self.baselines[device_id]
-            baseline.port_patterns[port] = baseline.port_patterns.get(port, 0) + 1
-
     def record_service_activity(self, device_id: str, device_type: str, service: str):
         """Record service access."""
         self.record_device_activity(
@@ -85,10 +81,6 @@ class BehavioralBaseline:
                 "service": service,
             },
         )
-
-        if device_id in self.baselines:
-            baseline = self.baselines[device_id]
-            baseline.service_patterns[service] = baseline.service_patterns.get(service, 0) + 1
 
     def get_baseline_status(self, device_id: str) -> dict[str, Any]:
         """Get baseline status for device."""
@@ -239,8 +231,23 @@ class BehavioralBaseline:
 
     @staticmethod
     def _update_baseline_metrics(baseline: DeviceBaseline, activity: dict[str, Any]):
-        """Update baseline metrics from activity."""
-        timestamp = datetime.now()
+        """Update baseline metrics from activity.
+
+        Ports and services are counted from any activity that carries a
+        ``port``/``service`` key, not only from the ``record_*_activity``
+        helpers, so ``detect_anomalies`` sees everything that was recorded.
+        An activity's own ``timestamp`` (a ``datetime``) is used for the
+        hour-of-day pattern when present, so history can be replayed.
+        """
+        if "port" in activity:
+            port = activity["port"]
+            baseline.port_patterns[port] = baseline.port_patterns.get(port, 0) + 1
+        if "service" in activity:
+            service = activity["service"]
+            baseline.service_patterns[service] = baseline.service_patterns.get(service, 0) + 1
+
+        stamp = activity.get("timestamp")
+        timestamp = stamp if isinstance(stamp, datetime) else datetime.now()
         hour = timestamp.hour
 
         hour_key = f"hour_{hour}"

@@ -9,6 +9,29 @@ messages - they are not a full feature-by-feature history, since no
 changelog was kept at the time. Nothing here is fabricated beyond what the
 git history itself verifies.
 
+## [Unreleased]
+
+### Changed
+- `pynetworkintel.ml` is renamed `pynetworkintel.baselines`: it is stdlib-statistics
+  baselining, not machine learning. `pynetworkintel.ml` (and `pynetworkintel.ml.anomaly`,
+  `.behavioral`, `.predictive`) still import, as the same objects, with a
+  `DeprecationWarning`; the alias goes in 2.0.
+- `AnomalyDetector._is_suspicious_destination` uses `ipaddress`: unspecified, broadcast,
+  loopback, multicast, link-local and reserved addresses are suspicious; private RFC 1918
+  ranges are not (10/8 used to be flagged while 172.16/12 and 192.168/16 were not).
+
+### Fixed
+- `AnomalyDetector.get_anomalies()` always returned `[]`: detections that crossed the
+  threshold were never recorded.
+- `BehavioralBaseline` only counted ports/services recorded through
+  `record_port_activity`/`record_service_activity`; any activity with a `port` or
+  `service` now counts, once. A `datetime` `timestamp` in the activity drives the
+  hour-of-day pattern.
+- `PredictiveAnalyzer` projected same-day bursts as daily rates (2 findings in one scan
+  became 60 within 30 days) and truncated spans to whole days. Spans under a day now
+  produce no projection, and fractional days count. `record_vulnerability` takes an
+  optional `timestamp` for replaying history; projections are kept in `predictions`.
+
 ## [1.9.1] - 2026-12-09
 
 ### Fixed

@@ -1,5 +1,6 @@
 """Network traffic and behavior anomaly detection."""
 
+import ipaddress
 import logging
 import statistics
 from datetime import datetime
@@ -53,15 +54,12 @@ class AnomalyDetector:
         if len(new_ports) == 0:
             return False, 0.0, "Normal port activity"
 
-        # Calculate anomaly score
-        len(baseline_ports) * 0.1  # Expect ~10% new ports
         new_port_ratio = len(new_ports) / len(current_ports) if current_ports else 0
 
         if new_port_ratio > 0.5:
             anomaly_score = 0.95
             message = f"Detected {len(new_ports)} new ports (port scan likely)"
-            is_anomaly = anomaly_score >= self.threshold
-            return is_anomaly, anomaly_score, message
+            return self._flag(device_id, "port_scan", anomaly_score, message)
 
         return False, 0.2, "Normal port variation"
 
@@ -98,8 +96,7 @@ class AnomalyDetector:
         if z_score > 3:
             anomaly_score = 0.95
             message = f"Bandwidth {current_bandwidth} is {z_score:.1f} std devs from mean"
-            is_anomaly = anomaly_score >= self.threshold
-            return is_anomaly, anomaly_score, message
+            return self._flag(device_id, "bandwidth", anomaly_score, message)
         elif z_score > 2:
             return False, 0.6, "Bandwidth slightly elevated"
         else:
@@ -135,8 +132,7 @@ class AnomalyDetector:
             if len(recent_activity) > len(timestamps) / 2:
                 anomaly_score = 0.75
                 message = f"Activity detected outside business hours: {activity_outside_hours}"
-                is_anomaly = anomaly_score >= self.threshold
-                return is_anomaly, anomaly_score, message
+                return self._flag(device_id, "timing", anomaly_score, message)
 
         return False, 0.2, "Normal activity hours"
 
@@ -163,8 +159,7 @@ class AnomalyDetector:
             if self._is_suspicious_destination(dest_ip):
                 anomaly_score = 0.85
                 message = f"Connection to suspicious destination: {dest_ip}:{dest_port}"
-                is_anomaly = anomaly_score >= self.threshold
-                return is_anomaly, anomaly_score, message
+                return self._flag(device_id, "connection", anomaly_score, message)
             else:
                 return False, 0.3, "New destination (not suspicious)"
 
@@ -191,8 +186,7 @@ class AnomalyDetector:
             if protocol in suspicious:
                 anomaly_score = 0.8
                 message = f"Suspicious protocol {protocol} detected"
-                is_anomaly = anomaly_score >= self.threshold
-                return is_anomaly, anomaly_score, message
+                return self._flag(device_id, "protocol", anomaly_score, message)
             else:
                 return False, 0.2, "New protocol (not suspicious)"
 
@@ -250,6 +244,23 @@ class AnomalyDetector:
             :limit
         ]
 
+    def _flag(
+        self, device_id: str, kind: str, anomaly_score: float, message: str
+    ) -> tuple[bool, float, str]:
+        """Return a detector result, recording it when it crosses the threshold."""
+        is_anomaly = anomaly_score >= self.threshold
+        if is_anomaly:
+            self.anomalies.append(
+                {
+                    "device_id": device_id,
+                    "type": kind,
+                    "anomaly_score": anomaly_score,
+                    "message": message,
+                    "timestamp": datetime.now(),
+                }
+            )
+        return is_anomaly, anomaly_score, message
+
     @staticmethod
     def _get_baseline_ports(history: list[dict[str, Any]]) -> set:
         """Extract baseline ports from history."""
@@ -265,25 +276,22 @@ class AnomalyDetector:
 
     @staticmethod
     def _is_suspicious_destination(ip: str) -> bool:
-        """Check if destination is suspicious."""
-        # Suspicious IP ranges (example)
-        suspicious_ranges = [
-            "0.0.0.0",
-            "255.255.255.255",
-            "127.0.0.1",  # Localhost redirects
-        ]
+        """True for destinations no normal host connects out to.
 
-        if ip in suspicious_ranges:
-            return True
-
-        # Check for reserved ranges
-        parts = ip.split(".")
-        if len(parts) == 4:
-            try:
-                first_octet = int(parts[0])
-                if first_octet in [0, 10, 127, 255]:
-                    return True
-            except Exception:
-                pass
-
-        return False
+        Unspecified (0.0.0.0, ::), broadcast, loopback, multicast, link-local
+        and IETF-reserved addresses. Private RFC 1918 ranges are *not*
+        suspicious: they are the normal targets on an internal network.
+        Unparseable input (e.g. a hostname) is not flagged.
+        """
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        return (
+            addr.is_unspecified
+            or addr.is_loopback
+            or addr.is_multicast
+            or addr.is_link_local
+            or addr.is_reserved
+            or (addr.version == 4 and addr == ipaddress.IPv4Address("255.255.255.255"))
+        )

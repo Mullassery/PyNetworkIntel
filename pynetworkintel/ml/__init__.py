@@ -1,19 +1,31 @@
-"""Statistical baseline/anomaly/trend analysis over scan history.
+"""Deprecated alias for :mod:`pynetworkintel.baselines`.
 
-Real, working code, but "ML" is a stretch - this is stdlib `statistics`
-(z-scores, rate-of-change), not a trained model, despite being named/
-marketed as ML-powered in earlier docs (now corrected). It's a reasonable,
-self-contained extension of the analysis phase (flagging deviations from a
-device's historical port/service pattern). Lighter test coverage than the
-core rule/CVE checkers - see tests/test_ml.py.
+``pynetworkintel.ml`` held stdlib-statistics baselines, not machine learning,
+so it was renamed. Import from ``pynetworkintel.baselines`` instead; this
+alias will be removed in 2.0. The old submodule paths
+(``pynetworkintel.ml.anomaly`` etc.) resolve to the same module objects.
 """
 
-from .anomaly import AnomalyDetector
-from .behavioral import BehavioralBaseline
-from .predictive import PredictiveAnalyzer
+import sys
+import warnings
 
-__all__ = [
-    "AnomalyDetector",
-    "BehavioralBaseline",
-    "PredictiveAnalyzer",
-]
+from pynetworkintel.baselines import (
+    AnomalyDetector,
+    BehavioralBaseline,
+    PredictiveAnalyzer,
+    anomaly,
+    behavioral,
+    predictive,
+)
+
+warnings.warn(
+    "pynetworkintel.ml is deprecated; it is statistical baselining, not ML. "
+    "Import from pynetworkintel.baselines instead (removed in 2.0).",
+    DeprecationWarning,
+    stacklevel=2,
+)
+
+for _mod in (anomaly, behavioral, predictive):
+    sys.modules[f"{__name__}.{_mod.__name__.rsplit('.', 1)[1]}"] = _mod
+
+__all__ = ["AnomalyDetector", "BehavioralBaseline", "PredictiveAnalyzer"]

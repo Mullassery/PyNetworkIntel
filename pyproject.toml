@@ -102,6 +102,7 @@ packages = [
     "pynetworkintel.cloud",
     "pynetworkintel.kubernetes",
     "pynetworkintel.iot",
+    "pynetworkintel.baselines",
     "pynetworkintel.ml",
     "pynetworkintel.devops",
     "pynetworkintel.integrations",

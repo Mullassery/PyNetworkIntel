@@ -16,14 +16,24 @@ class PredictiveAnalyzer:
         self.historical_risks: dict[str, list[dict[str, Any]]] = {}
         self.predictions: dict[str, list[dict[str, Any]]] = {}
 
-    def record_vulnerability(self, device_id: str, severity: str, vuln_type: str):
-        """Record discovered vulnerability."""
+    def record_vulnerability(
+        self,
+        device_id: str,
+        severity: str,
+        vuln_type: str,
+        timestamp: datetime | None = None,
+    ):
+        """Record a discovered vulnerability.
+
+        ``timestamp`` defaults to now; pass the original discovery time to
+        replay history (e.g. from earlier scans) so discovery rates are real.
+        """
         if device_id not in self.historical_risks:
             self.historical_risks[device_id] = []
 
         self.historical_risks[device_id].append(
             {
-                "timestamp": datetime.now(),
+                "timestamp": timestamp or datetime.now(),
                 "severity": severity,
                 "type": vuln_type,
             }
@@ -61,6 +71,7 @@ class PredictiveAnalyzer:
                     }
                 )
 
+        self.predictions[device_id] = predictions
         return predictions
 
     def predict_severity_trends(self, device_id: str) -> dict[str, Any]:
@@ -184,18 +195,22 @@ class PredictiveAnalyzer:
 
     @staticmethod
     def _calculate_discovery_rate(history: list[dict[str, Any]]) -> float:
-        """Calculate vulnerability discovery rate per day."""
+        """Calculate vulnerability discovery rate per day.
+
+        Returns 0.0 (no projection) when the findings span less than a day:
+        a burst found in one scan is not a daily rate, and projecting it
+        forward used to turn 2 same-day findings into 60 within 30 days.
+        Fractional days count, so 3 findings over 36 hours is 2.0/day
+        (previously truncated to 1 day, i.e. 3.0/day).
+        """
         if len(history) < 2:
             return 0.0
 
-        # Get time span
         timestamps = [h["timestamp"] for h in history]
-        time_span = (max(timestamps) - min(timestamps)).days
-
-        if time_span == 0:
-            return float(len(history))
-
-        return len(history) / time_span
+        span_days = (max(timestamps) - min(timestamps)).total_seconds() / 86400
+        if span_days < 1.0:
+            return 0.0
+        return len(history) / span_days
 
     @staticmethod
     def _get_risk_from_count(count: float) -> str:
