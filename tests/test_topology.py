@@ -1,9 +1,8 @@
 """Tests for the network topology mapper (pynetworkintel.topology)."""
 
-import pytest
 
 from pynetworkintel.models import Device, ScanResult
-from pynetworkintel.topology import TopologyMapper, NetworkTopology
+from pynetworkintel.topology import NetworkTopology, TopologyMapper
 
 
 class TestTopologyMapper:

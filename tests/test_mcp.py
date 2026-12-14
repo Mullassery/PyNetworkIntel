@@ -19,12 +19,18 @@ from pynetworkintel._mcp_tools import PyNetworkIntelMCPHandler, PyNetworkIntelMC
 from pynetworkintel.changes import ChangeDetector
 from pynetworkintel.db import (
     Database,
-    Device as DBDevice,
-    Finding as DBFinding,
     ScanSession,
+)
+from pynetworkintel.db import (
+    Device as DBDevice,
+)
+from pynetworkintel.db import (
+    Finding as DBFinding,
+)
+from pynetworkintel.db import (
     Service as DBService,
 )
-from pynetworkintel.models import Device, SecurityFinding, Severity, FindingType
+from pynetworkintel.models import Device
 
 
 def _seed_db(db: Database):

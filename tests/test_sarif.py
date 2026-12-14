@@ -1,6 +1,5 @@
 """SARIF export tests."""
 
-import json
 
 from pynetworkintel.sarif import build_sarif
 

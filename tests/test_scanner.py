@@ -6,9 +6,8 @@ process, so these tests are deterministic and don't require nmap to be
 installed.
 """
 
-import subprocess
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 

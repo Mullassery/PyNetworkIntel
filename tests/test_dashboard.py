@@ -1,12 +1,14 @@
 """Tests for the stats dashboard module."""
 
-import pytest
-import time
 import os
+import time
+
+import pytest
+
 from pynetworkintel.dashboard import (
-    StatsCollector,
-    DashboardServer,
     Dashboard,
+    DashboardServer,
+    StatsCollector,
     TerminalLauncher,
 )
 

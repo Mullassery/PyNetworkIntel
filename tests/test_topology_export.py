@@ -9,13 +9,13 @@ from xml.etree import ElementTree as ET
 import pytest
 
 from pynetworkintel.models import Device
-from pynetworkintel.topology import TopologyMapper, NetworkTopology
+from pynetworkintel.topology import NetworkTopology, TopologyMapper
 from pynetworkintel.topology_export import (
-    to_node_link_json,
+    GRAPHML_NAMESPACE,
+    export_topology,
     node_link_json_str,
     to_graphml,
-    export_topology,
-    GRAPHML_NAMESPACE,
+    to_node_link_json,
 )
 
 

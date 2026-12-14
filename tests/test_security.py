@@ -6,12 +6,12 @@ and the CLI scan-authorization gate.
 import os
 import stat
 import sys
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 import pynetworkintel.config as config_module
-from pynetworkintel.config import ConfigManager, SSHConfig, AppConfig
+from pynetworkintel.config import AppConfig, ConfigManager, SSHConfig
 from pynetworkintel.discovery.ssh_config import SSHConfigGrabber
 from pynetworkintel.models import Device
 
@@ -133,7 +133,7 @@ class TestCLIAuthorizationGate:
         mock_input.assert_not_called()
 
     def test_env_var_bypasses_prompt(self, monkeypatch):
-        from pynetworkintel.cli import confirm_authorization, AUTH_ENV_VAR
+        from pynetworkintel.cli import AUTH_ENV_VAR, confirm_authorization
 
         monkeypatch.setenv(AUTH_ENV_VAR, "1")
         args = self._make_args(i_am_authorized=False)

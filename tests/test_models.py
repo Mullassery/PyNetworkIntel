@@ -1,10 +1,12 @@
 """Tests for data models."""
 
-import pytest
-from datetime import datetime
 from pynetworkintel.models import (
-    Device, Service, SecurityFinding, ScanResult,
-    Severity, FindingType
+    Device,
+    FindingType,
+    ScanResult,
+    SecurityFinding,
+    Service,
+    Severity,
 )
 
 
