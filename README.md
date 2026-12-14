@@ -149,7 +149,7 @@ only on networks you are authorized to test.
 
 ## Project status
 
-**Beta (v1.9.1).** The core discovery → analysis → topology → reporting path is
+**Beta (v1.10.0).** The core discovery → analysis → topology → reporting path is
 implemented and tested. The `cloud`, `kubernetes`, `iot`, `baselines`, and
 `devops` extensions ship as Python APIs with mocked-SDK regression tests
 (`pynetworkintel.ml` remains as a deprecated alias of `baselines`). `enterprise` and `architect` are excluded

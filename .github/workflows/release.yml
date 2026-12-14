@@ -79,7 +79,10 @@ jobs:
           if [ -n "$TOKEN" ] || [ "$TRUSTED" = "true" ]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::Not publishing: add a PYPI_API_TOKEN secret, or configure a PyPI trusted publisher (workflow release.yml, environment pypi) and set PYPI_TRUSTED_PUBLISHING=true."
+            # A release that was asked to publish and could not must fail, not pass
+            # green with nothing on PyPI.
+            echo "::error::Not publishing: add a PYPI_API_TOKEN secret, or configure a PyPI trusted publisher (workflow release.yml, environment pypi) and set PYPI_TRUSTED_PUBLISHING=true."
+            exit 1
           fi
       - uses: actions/download-artifact@v4
         if: steps.gate.outputs.ok == 'true'

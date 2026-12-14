@@ -1,6 +1,6 @@
 # PyNetworkIntel: Network Discovery, Topology Mapping & Vulnerability Scanning
 
-**Status:** v1.9.1 | **License:** Apache License 2.0
+**Status:** v1.10.0 | **License:** Apache License 2.0
 
 This file documents what the codebase actually does, for engineers (human
 or AI) working on it. Previous versions of this file made claims that did

@@ -11,16 +11,12 @@ git history itself verifies.
 
 ## [Unreleased]
 
-### Changed
-- `pynetworkintel.ml` is renamed `pynetworkintel.baselines`: it is stdlib-statistics
-  baselining, not machine learning. `pynetworkintel.ml` (and `pynetworkintel.ml.anomaly`,
-  `.behavioral`, `.predictive`) still import, as the same objects, with a
-  `DeprecationWarning`; the alias goes in 2.0.
-- `AnomalyDetector._is_suspicious_destination` uses `ipaddress`: unspecified, broadcast,
-  loopback, multicast, link-local and reserved addresses are suspicious; private RFC 1918
-  ranges are not (10/8 used to be flagged while 172.16/12 and 192.168/16 were not).
+## [1.10.0] - 2026-12-14
 
 ### Added
+- `scan` and `analyze --output paif` on `host:<ip>` (`NETINTEL.CVE`, `NETINTEL.CONFIGURATION.*`,
+  `NETINTEL.EXPOSURE.*`), `--same-as HOST=ID`, `--fail-on`. Services whose CVEs were not looked
+  up are `NETINTEL.CVE.NOT_CHECKED`, never a clean result. Part of the Data Pipeline Reliability & Quality family: findings are written as PAIF 1.0, the family's shared format, and with `PAIF_OUTPUT_DIR` set a copy goes to the family's inbox, where PyTaskWireCheck merges them.
 - `kubernetes.RBACAnalyzer.find_overprivileged_service_accounts()` is implemented (it was
   a stub returning `[]`): service accounts bound to high/critical Roles or ClusterRoles,
   with a `min_risk_level` threshold.
@@ -39,6 +35,18 @@ git history itself verifies.
   `detect_resource_clusters` returns clusters.
 
 ### Fixed
+- A release with no PyPI publishing method configured (no `PYPI_API_TOKEN` secret, no trusted
+  publisher) now fails, saying what is missing. Before, it passed green with nothing on PyPI.
+- `pynetworkintel scan` crashed with `TypeError` on every target. Nuclei verification now runs
+  after the scan; a missing nuclei binary exits 2 before scanning.
+- A scan that could not run (nmap missing, failed, timed out, bad target) reported an empty
+  network and exited 0, and the scheduler marked every device gone. It now raises `ScanError`:
+  the CLI exits 2 with the cause and the scheduler raises its scan-failure alert.
+- A failed NVD request was cached as "no CVEs"; it is now an error, not cached, and reported.
+- Firewall rules never matched real `iptables-save` / `iptables -L` output, and the database rule
+  checked the source port. Both formats match now.
+- `analyze --output sarif` was rejected and `scan --output sarif` printed text; both write SARIF.
+  Progress goes to stderr, so piped `--output json` is valid JSON.
 - `cloud.AWSDiscovery` built a session from the supplied keys but made every call through
   boto3's default session, so it scanned whatever account the environment pointed at.
   `describe_*` calls now paginate (only the first page was read), resources are not
@@ -132,6 +140,15 @@ git history itself verifies.
   became 60 within 30 days) and truncated spans to whole days. Spans under a day now
   produce no projection, and fractional days count. `record_vulnerability` takes an
   optional `timestamp` for replaying history; projections are kept in `predictions`.
+
+### Changed
+- `pynetworkintel.ml` is renamed `pynetworkintel.baselines`: it is stdlib-statistics
+  baselining, not machine learning. `pynetworkintel.ml` (and `pynetworkintel.ml.anomaly`,
+  `.behavioral`, `.predictive`) still import, as the same objects, with a
+  `DeprecationWarning`; the alias goes in 2.0.
+- `AnomalyDetector._is_suspicious_destination` uses `ipaddress`: unspecified, broadcast,
+  loopback, multicast, link-local and reserved addresses are suspicious; private RFC 1918
+  ranges are not (10/8 used to be flagged while 172.16/12 and 192.168/16 were not).
 
 ## [1.9.1] - 2026-12-09
 
