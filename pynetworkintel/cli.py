@@ -7,7 +7,7 @@ import os
 import shutil
 import sys
 
-from pynetworkintel import Scanner, __version__
+from pynetworkintel import Scanner, __version__, _family
 from pynetworkintel.config import ConfigManager
 from pynetworkintel.core import Pipeline
 from pynetworkintel.dashboard import (
@@ -298,6 +298,10 @@ Examples:
         help="Comma-separated Nuclei severity filter (e.g. critical,high).",
     )
     analyze_parser.set_defaults(func=handle_analyze)
+
+    family_parser = subparsers.add_parser("family", help=_family.HELP)
+    _family.configure_parser(family_parser)
+    family_parser.set_defaults(func=lambda a: _family.run_args(a, "PyNetworkIntel"))
 
     args = parser.parse_args()
 
