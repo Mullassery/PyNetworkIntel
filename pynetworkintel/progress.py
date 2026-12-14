@@ -47,28 +47,32 @@ class ProgressIndicator:
     def status(self, message: str):
         """Print status message."""
         if self.use_rich:
-            self.console.print(f"[*] {message}")
+            # Unwrapped and literal: paths and URLs in messages stay copyable.
+            self.console.print(f"[*] {message}", soft_wrap=True, markup=False)
         else:
             print(f"[*] {message}", file=sys.stderr)
 
     def success(self, message: str):
         """Print success message."""
         if self.use_rich:
-            self.console.print(f"[+] {message}")
+            # Unwrapped and literal: paths and URLs in messages stay copyable.
+            self.console.print(f"[+] {message}", soft_wrap=True, markup=False)
         else:
             print(f"[+] {message}", file=sys.stderr)
 
     def error(self, message: str):
         """Print error message."""
         if self.use_rich:
-            self.console.print(f"[-] {message}")
+            # Unwrapped and literal: paths and URLs in messages stay copyable.
+            self.console.print(f"[-] {message}", soft_wrap=True, markup=False)
         else:
             print(f"[-] {message}", file=sys.stderr)
 
     def warning(self, message: str):
         """Print warning message."""
         if self.use_rich:
-            self.console.print(f"[!] {message}")
+            # Unwrapped and literal: paths and URLs in messages stay copyable.
+            self.console.print(f"[!] {message}", soft_wrap=True, markup=False)
         else:
             print(f"[!] {message}", file=sys.stderr)
 

@@ -23,9 +23,7 @@ def _accepts(ports: str, *, from_anywhere: bool = False) -> str:
     # The source is "-s 0.0.0.0/0" or no -s at all (iptables-save), or the
     # first address after the "--" opt column (iptables -L).
     source = (
-        r"(?:(?=.*(?:\s-s|\s--)\s+0\.0\.0\.0/0\b)|(?=-A\b)(?!.*\s-s\s))"
-        if from_anywhere
-        else ""
+        r"(?:(?=.*(?:\s-s|\s--)\s+0\.0\.0\.0/0\b)|(?=-A\b)(?!.*\s-s\s))" if from_anywhere else ""
     )
     return rf"^(?=.*\bACCEPT\b){source}(?=.*(?:--dport\s+|\bdpt:)(?:{ports})\b).*$"
 

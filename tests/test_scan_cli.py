@@ -78,3 +78,13 @@ def test_scan_without_nmap_exits_2_not_clean(monkeypatch, capsys):
     code, out = _scan(monkeypatch, capsys, "--output", "paif")
     assert code == 2 and out.out == ""
     assert "nmap was not found" in out.err + out.out
+
+
+def test_status_messages_are_not_wrapped_or_parsed_as_markup(capsys):
+    """A long path in an error stays on one line and keeps its brackets."""
+    from pynetworkintel.progress import ProgressIndicator
+
+    path = "/tmp/" + "deep/" * 40 + "[tools]/nuclei"
+    ProgressIndicator().error(f"--nuclei: {path!r} was not found.")
+    err = capsys.readouterr().err
+    assert f"--nuclei: {path!r} was not found." in err

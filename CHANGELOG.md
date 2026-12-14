@@ -11,6 +11,11 @@ git history itself verifies.
 
 ## [Unreleased]
 
+### Fixed
+- Status and error messages are printed unwrapped and literally: a long path in an error
+  (`--nuclei: '...' was not found`) no longer breaks across lines when output is not a
+  terminal, and text in square brackets is no longer read as console markup.
+
 ## [1.10.0] - 2026-12-14
 
 ### Added

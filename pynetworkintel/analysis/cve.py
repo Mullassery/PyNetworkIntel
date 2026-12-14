@@ -37,9 +37,9 @@ SERVICE_KEYWORDS = {
 }
 
 
-
 class CVELookupError(RuntimeError):
     """The NVD could not be queried; the service was not checked."""
+
 
 class CVEChecker:
     """Check services for known vulnerabilities via NVD API."""
