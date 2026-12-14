@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import os
+import shutil
 import sys
 
 from pynetworkintel import Scanner, __version__
@@ -21,6 +22,12 @@ logger = logging.getLogger(__name__)
 # Progress indicator (global)
 progress = ProgressIndicator()
 formatter = OutputFormatter()
+
+
+_NUCLEI_MISSING = (
+    "--nuclei: {path!r} was not found. Install nuclei "
+    "(https://github.com/projectdiscovery/nuclei) or pass its path: --nuclei /path/to/nuclei"
+)
 
 
 def main():
@@ -424,9 +431,18 @@ def handle_scan(args) -> int:
         ssh_password=os.getenv("PYNETWORKINTEL_SSH_PASSWORD"),
         nmap_args=scan_config.nmap_args,
         scan_timeout=scan_config.timeout,
-        nuclei_path=getattr(args, "nuclei", None),
-        nuclei_severity=getattr(args, "nuclei_severity", None),
     )
+    nuclei = None
+    if getattr(args, "nuclei", None):
+        from pynetworkintel.discovery.nuclei import NucleiScanner
+
+        nuclei = NucleiScanner(
+            nuclei_path=args.nuclei,
+            severity=getattr(args, "nuclei_severity", None),
+        )
+        if not nuclei.is_available():
+            progress.error(_NUCLEI_MISSING.format(path=args.nuclei))
+            return 2
 
     progress.status(f"Starting scan of {args.target}...")
 
@@ -439,6 +455,9 @@ def handle_scan(args) -> int:
             args.target,
             grab_configs=not args.no_config_grab,
         )
+        if nuclei is not None:
+            # Active verification of the discovered HTTP(S) services.
+            scan_result.findings.extend(nuclei.scan_scan_result(scan_result))
 
         if stats_server:
             stats_server.stats.devices_discovered = len(scan_result.devices)
@@ -518,6 +537,9 @@ def handle_analyze(args) -> int:
         else:
             progress.warning("Could not launch dashboard (Rich library may be missing)")
 
+    if getattr(args, "nuclei", None) and shutil.which(args.nuclei) is None:
+        progress.error(_NUCLEI_MISSING.format(path=args.nuclei))
+        return 2
     pipeline = Pipeline(
         ssh_username=args.ssh_user,
         ssh_key_path=args.ssh_key,
