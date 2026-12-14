@@ -131,8 +131,13 @@ class Analyzer:
             scan_result.findings.extend(rule_findings)
 
             # Check for known CVEs
+            before = len(self.cve_checker.unchecked)
             cve_findings = self.cve_checker.check_device(device)
             scan_result.findings.extend(cve_findings)
+            for target, reason in self.cve_checker.unchecked[before:]:
+                scan_result.coverage_gaps.append(
+                    {"check": "cve", "device": device.ip, "target": target, "reason": reason}
+                )
 
         logger.info(f"Analysis complete: {len(scan_result.findings)} findings")
 
@@ -225,6 +230,7 @@ class Pipeline:
         result = {
             "devices": [d.to_dict() for d in scan_result.devices],
             "findings": [f.to_dict() for f in scan_result.findings],
+            "coverage_gaps": list(scan_result.coverage_gaps),
             "summary": self.analyzer.get_summary(scan_result),
             "topology": scan_result.topology().to_dict(),
             "scan_time": scan_result.scan_time.isoformat(),

@@ -111,11 +111,15 @@ class ScanResult:
     findings: list[SecurityFinding] = field(default_factory=list)
     scan_time: datetime = field(default_factory=datetime.now)
     scan_duration_seconds: float = 0.0
+    # Checks that could not run, e.g. {"check": "cve", "target": "ssh:8.2",
+    # "reason": "NVD lookup failed: ..."}. Reports must show them.
+    coverage_gaps: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "devices": [d.to_dict() for d in self.devices],
             "findings": [f.to_dict() for f in self.findings],
+            "coverage_gaps": list(self.coverage_gaps),
             "scan_time": self.scan_time.isoformat(),
             "scan_duration_seconds": self.scan_duration_seconds,
             "topology": self.topology().to_dict(),

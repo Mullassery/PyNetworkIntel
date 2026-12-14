@@ -1,9 +1,8 @@
 """Tests for security analysis engines."""
 
-import pytest
 from pynetworkintel.analysis import RuleChecker
 from pynetworkintel.analysis.cve import CVEChecker
-from pynetworkintel.models import Device, Severity, FindingType
+from pynetworkintel.models import Device, Severity
 
 
 class TestRuleChecker:
@@ -47,8 +46,34 @@ class TestRuleChecker:
             (f for f in findings if "telnet" in f.title.lower()),
             None
         )
-        if telnet_finding:
-            assert telnet_finding.severity == Severity.CRITICAL
+        assert telnet_finding is not None, "the Telnet rule must match an iptables-save line"
+        assert telnet_finding.severity == Severity.CRITICAL
+
+    def test_firewall_rules_match_both_dump_formats(self):
+        checker = RuleChecker()
+        cases = {
+            # iptables -L -n: ACCEPT first, "dpt:" port
+            "ACCEPT     tcp  --  0.0.0.0/0  0.0.0.0/0  tcp dpt:21": "FTP service is accessible",
+            # iptables-save: port before "-j ACCEPT"; no -s means any source
+            "-A INPUT -p tcp -m tcp --dport 5432 -j ACCEPT": "Firewall allows wide open access",
+            "-A INPUT -s 10.0.0.0/8 -p tcp --dport 3306 -j ACCEPT": "Database port",
+        }
+        for line, title in cases.items():
+            device = Device(ip="192.168.1.1", device_type="linux")
+            device.add_config("/etc/iptables/rules", line, "linux")
+            titles = [f.title for f in checker.check_device(device)]
+            assert any(t.startswith(title) for t in titles), (line, titles)
+
+    def test_firewall_rules_ignore_drop_and_restricted_sources(self):
+        checker = RuleChecker()
+        device = Device(ip="192.168.1.1", device_type="linux")
+        device.add_config(
+            "/etc/iptables/rules",
+            "-A INPUT -p tcp --dport 23 -j DROP\n-A INPUT -s 10.0.0.0/8 -p tcp --dport 22 -j ACCEPT",
+            "linux",
+        )
+        titles = [f.title for f in checker.check_device(device)]
+        assert not any("Telnet" in t or "wide open" in t for t in titles), titles
 
     def test_no_violations(self):
         checker = RuleChecker()

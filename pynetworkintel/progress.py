@@ -17,7 +17,9 @@ class ProgressIndicator:
 
     def __init__(self, use_rich: bool = True):
         self.use_rich = use_rich and RICH_AVAILABLE
-        self.console = Console() if self.use_rich else None
+        # Status goes to stderr so stdout carries only the report: `--output
+        # json/sarif/paif` must stay parseable when piped.
+        self.console = Console(stderr=True) if self.use_rich else None
 
     def progress(self, iterable: Iterable, total: int | None = None, description: str = ""):
         """Progress bar for iteration."""
@@ -47,28 +49,28 @@ class ProgressIndicator:
         if self.use_rich:
             self.console.print(f"[*] {message}")
         else:
-            print(f"[*] {message}")
+            print(f"[*] {message}", file=sys.stderr)
 
     def success(self, message: str):
         """Print success message."""
         if self.use_rich:
             self.console.print(f"[+] {message}")
         else:
-            print(f"[+] {message}")
+            print(f"[+] {message}", file=sys.stderr)
 
     def error(self, message: str):
         """Print error message."""
         if self.use_rich:
             self.console.print(f"[-] {message}")
         else:
-            print(f"[-] {message}")
+            print(f"[-] {message}", file=sys.stderr)
 
     def warning(self, message: str):
         """Print warning message."""
         if self.use_rich:
             self.console.print(f"[!] {message}")
         else:
-            print(f"[!] {message}")
+            print(f"[!] {message}", file=sys.stderr)
 
     def section(self, title: str):
         """Print section header."""
@@ -77,9 +79,9 @@ class ProgressIndicator:
             self.console.print(f"[bold blue]{title}[/bold blue]")
             self.console.print(f"[bold blue]{'='*60}[/bold blue]\n")
         else:
-            print(f"\n{'='*60}")
-            print(title)
-            print(f"{'='*60}\n")
+            print(f"\n{'='*60}", file=sys.stderr)
+            print(title, file=sys.stderr)
+            print(f"{'='*60}\n", file=sys.stderr)
 
 
 class OutputFormatter:

@@ -10,6 +10,26 @@ from pynetworkintel.models import Device, FindingType, SecurityFinding, Severity
 logger = logging.getLogger(__name__)
 
 
+def _accepts(ports: str, *, from_anywhere: bool = False) -> str:
+    """Regex for one firewall rule line that ACCEPTs traffic to ``ports``.
+
+    Matches both common dump formats, in any token order, one line at a time:
+    ``iptables-save`` (``-A INPUT -p tcp --dport 23 -j ACCEPT``) and
+    ``iptables -L -n`` (``ACCEPT tcp -- 0.0.0.0/0 0.0.0.0/0 tcp dpt:23``).
+    ``ports`` is an alternation such as ``23`` or ``3306|5432``. With
+    ``from_anywhere`` the line must also allow any source: a ``0.0.0.0/0``
+    source, or an ``iptables-save`` line with no ``-s``.
+    """
+    # The source is "-s 0.0.0.0/0" or no -s at all (iptables-save), or the
+    # first address after the "--" opt column (iptables -L).
+    source = (
+        r"(?:(?=.*(?:\s-s|\s--)\s+0\.0\.0\.0/0\b)|(?=-A\b)(?!.*\s-s\s))"
+        if from_anywhere
+        else ""
+    )
+    return rf"^(?=.*\bACCEPT\b){source}(?=.*(?:--dport\s+|\bdpt:)(?:{ports})\b).*$"
+
+
 @dataclass
 class Rule:
     name: str
@@ -82,7 +102,7 @@ class RuleChecker:
                 checks=[
                     {
                         "config_key": "/etc/iptables/rules",
-                        "regex": r"ACCEPT.*port 23",
+                        "regex": _accepts("23"),
                     }
                 ],
             ),
@@ -96,7 +116,7 @@ class RuleChecker:
                 checks=[
                     {
                         "config_key": "/etc/iptables/rules",
-                        "regex": r"ACCEPT.*port 21",
+                        "regex": _accepts("21"),
                     }
                 ],
             ),
@@ -110,7 +130,7 @@ class RuleChecker:
                 checks=[
                     {
                         "config_key": "/etc/iptables/rules",
-                        "regex": r"ACCEPT.*sport (3306|5432)",
+                        "regex": _accepts("3306|5432"),
                     }
                 ],
             ),
@@ -124,7 +144,7 @@ class RuleChecker:
                 checks=[
                     {
                         "config_key": "/etc/iptables/rules",
-                        "regex": r"ACCEPT.*dport 80",
+                        "regex": _accepts("80"),
                     }
                 ],
             ),
@@ -138,7 +158,7 @@ class RuleChecker:
                 checks=[
                     {
                         "config_key": "/etc/iptables/rules",
-                        "regex": r"ACCEPT.*0\.0\.0\.0\/0.*dport (22|3306|5432)",
+                        "regex": _accepts("22|3306|5432", from_anywhere=True),
                     }
                 ],
             ),

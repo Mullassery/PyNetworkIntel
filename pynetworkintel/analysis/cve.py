@@ -37,6 +37,10 @@ SERVICE_KEYWORDS = {
 }
 
 
+
+class CVELookupError(RuntimeError):
+    """The NVD could not be queried; the service was not checked."""
+
 class CVEChecker:
     """Check services for known vulnerabilities via NVD API."""
 
@@ -66,6 +70,9 @@ class CVEChecker:
             else os.getenv("PYNETWORKINTEL_OFFLINE", "").lower() in ("1", "true", "yes")
         )
         self._disk_cache = self._load_disk_cache()
+        # Services whose CVEs could not be looked up, as (service:version,
+        # reason). "No CVEs" for these means "not checked", never "clean".
+        self.unchecked: list[tuple[str, str]] = []
 
     def check_device(self, device: Device) -> list[SecurityFinding]:
         """
@@ -116,6 +123,7 @@ class CVEChecker:
                 "Offline mode and no fresh CVE cache entry for %s; skipping NVD lookup",
                 cache_key,
             )
+            self.unchecked.append((cache_key, "offline mode and no fresh CVE cache entry"))
             return []
 
         keyword = SERVICE_KEYWORDS.get(service_name.lower(), service_name)
@@ -131,7 +139,9 @@ class CVEChecker:
             self._save_disk_cache()
             return cves
         except Exception as e:
+            # Not cached: a failed lookup must not read as "no CVEs" later.
             logger.warning(f"Failed to query CVEs for {service_name}: {e}")
+            self.unchecked.append((cache_key, f"NVD lookup failed: {e}"))
             return []
 
     def _query_nvd(self, keyword: str) -> list[dict[str, Any]]:
@@ -177,8 +187,10 @@ class CVEChecker:
             return cves
 
         except requests.RequestException as e:
+            # Raised, not returned as []: the caller would otherwise cache the
+            # failure as "no CVEs" for the whole cache TTL.
             logger.error(f"NVD API request failed: {e}")
-            return []
+            raise CVELookupError(f"NVD API request failed for {keyword!r}: {e}") from e
 
     def _load_disk_cache(self) -> dict[str, Any]:
         try:

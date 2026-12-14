@@ -7,13 +7,13 @@ gets real coverage without hitting the network or being rate-limited.
 """
 
 import time
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
 
-from pynetworkintel.analysis.cve import CVEChecker
-from pynetworkintel.models import Device, Severity, FindingType
+from pynetworkintel.analysis.cve import CVEChecker, CVELookupError
+from pynetworkintel.models import Device, FindingType, Severity
 
 
 def make_nvd_response(cve_id="CVE-2021-41617", score=7.0, description="Test vuln"):
@@ -96,20 +96,30 @@ class TestQueryNVD:
 
         assert cves == []
 
-    def test_query_nvd_request_exception_returns_empty_list(self, checker):
-        with patch("requests.get", side_effect=requests.RequestException("network down")):
-            cves = checker._query_nvd("OpenSSH")
+    def test_query_nvd_request_exception_raises_lookup_error(self, checker):
+        with (
+            patch("requests.get", side_effect=requests.RequestException("network down")),
+            pytest.raises(CVELookupError, match="network down"),
+        ):
+            checker._query_nvd("OpenSSH")
 
-        assert cves == []
-
-    def test_query_nvd_http_error_returns_empty_list(self, checker):
+    def test_query_nvd_http_error_raises_lookup_error(self, checker):
         mock_response = MagicMock()
         mock_response.raise_for_status.side_effect = requests.HTTPError("500")
 
-        with patch("requests.get", return_value=mock_response):
-            cves = checker._query_nvd("OpenSSH")
+        with (
+            patch("requests.get", return_value=mock_response),
+            pytest.raises(CVELookupError, match="500"),
+        ):
+            checker._query_nvd("OpenSSH")
 
-        assert cves == []
+    def test_failed_lookup_is_recorded_and_not_cached(self, checker):
+        with patch("requests.get", side_effect=requests.RequestException("network down")):
+            assert checker.get_cves_for_service("ssh", "8.2p1") == []
+        [(target, reason)] = checker.unchecked
+        assert target == "ssh:8.2p1" and "network down" in reason
+        assert "ssh:8.2p1" not in checker._disk_cache
+        assert "ssh:8.2p1" not in checker._cache
 
     def test_query_nvd_falls_back_to_cvss_v2(self, checker):
         response_data = {
@@ -186,10 +196,11 @@ class TestGetCVEsForService:
         called_kwargs = mock_get.call_args.kwargs
         assert called_kwargs["params"]["keywordSearch"] == "some-custom-daemon 3.1"
 
-    def test_get_cves_swallows_exceptions_and_returns_empty(self, checker):
+    def test_get_cves_records_exceptions_and_returns_empty(self, checker):
         with patch.object(checker, "_query_nvd", side_effect=RuntimeError("boom")):
             result = checker.get_cves_for_service("ssh", "1.0")
         assert result == []
+        assert checker.unchecked == [("ssh:1.0", "NVD lookup failed: boom")]
 
 
 class TestCheckDevice:
@@ -254,3 +265,4 @@ class TestDiskCacheAndOffline:
         )
         with patch("requests.get", side_effect=AssertionError("network must not be used")):
             assert checker.get_cves_for_service("ssh", "9.0") == []
+        assert checker.unchecked[0][0] == "ssh:9.0"

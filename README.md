@@ -131,8 +131,10 @@ only on networks you are authorized to test.
 - **Not an enterprise platform.** Multitenancy, HA, auth, and a REST API
   (`enterprise`) and a conversational architecture advisor (`architect`) are
   **not shipped** — excluded from the package entirely.
-- **SARIF output** — `pynetworkintel analyze ... -o sarif` emits SARIF 2.1.0
-  for GitHub code scanning/SARIF viewers. One result per finding.
+- **SARIF and PAIF output** — `pynetworkintel analyze ... --output sarif`
+  emits SARIF 2.1.0 for GitHub code scanning/SARIF viewers, one result per
+  finding; `--output paif` emits PAIF 1.0 for the Data Pipeline Reliability &
+  Quality family (see Usage).
 - **CVE data is cached, not bundled.** NVD lookups are live REST calls written
   to a local cache (default `~/.pynetworkintel/cve_cache.json`, TTL via
   `PYNETWORKINTEL_CVE_CACHE_TTL`). Set `PYNETWORKINTEL_OFFLINE=1` to forbid
@@ -218,7 +220,20 @@ pynetworkintel scan 192.168.1.0/24 --output json
 
 # Save results to a file
 pynetworkintel analyze 192.168.1.0/24 --output-file results.json
+
+# Findings as PAIF 1.0 for the pipeline family's merged report; name hosts
+# the way other tools know them so their findings line up
+pynetworkintel analyze 10.0.0.0/24 --i-am-authorized --output paif \
+  --output-file network.paif.json --same-as 10.0.0.5=postgres.instance:warehouse
 ```
+
+With `--output paif` every finding becomes a PAIF finding on `host:<ip>`
+(`NETINTEL.CVE`, `NETINTEL.CONFIGURATION.<RULE>`, `NETINTEL.EXPOSURE.<NAME>`),
+and services whose CVEs could not be looked up (NVD unreachable, or offline
+without a cache entry) are reported as `NETINTEL.CVE.NOT_CHECKED` instead of
+looking clean. Exit codes: 0 ok, 1 a finding at `--fail-on` (default `high`),
+2 bad input. Status messages go to stderr, so `--output json|sarif|paif`
+on stdout can be piped.
 
 SSH passwords are **never** accepted as a CLI flag. Use `--ssh-key` or set
 `PYNETWORKINTEL_SSH_PASSWORD` in the environment.

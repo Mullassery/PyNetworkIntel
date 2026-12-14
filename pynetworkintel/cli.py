@@ -122,14 +122,31 @@ Examples:
     )
     scan_parser.add_argument(
         "--output",
-        choices=["text", "json", "graphml", "d3-json", "sarif"],
+        choices=["text", "json", "graphml", "d3-json", "sarif", "paif"],
         default="text",
         help=(
             "Output format. 'graphml' and 'd3-json' export the scan's "
             "topology graph only (nodes/edges), for visualization tools "
             "(Gephi/yEd for graphml, D3.js/vis.js for d3-json) rather than "
-            "the full scan results."
+            "the full scan results. 'sarif' and 'paif' (the Data Pipeline "
+            "Reliability & Quality family's finding format) export findings."
         ),
+    )
+    scan_parser.add_argument(
+        "--same-as",
+        action="append",
+        default=[],
+        metavar="HOST=ID",
+        help=(
+            "With --output paif: the name a host has in other tools, e.g. "
+            "10.0.0.5=postgres.instance:warehouse (repeatable)."
+        ),
+    )
+    scan_parser.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low", "info", "never"],
+        default="high",
+        help="With --output paif: exit 1 when a finding is at least this severe (default: high).",
     )
     scan_parser.add_argument(
         "--output-file",
@@ -208,14 +225,31 @@ Examples:
     )
     analyze_parser.add_argument(
         "--output",
-        choices=["text", "json", "graphml", "d3-json"],
+        choices=["text", "json", "graphml", "d3-json", "sarif", "paif"],
         default="text",
         help=(
             "Output format. 'graphml' and 'd3-json' export the scan's "
             "topology graph only (nodes/edges), for visualization tools "
             "(Gephi/yEd for graphml, D3.js/vis.js for d3-json) rather than "
-            "the full analysis results."
+            "the full analysis results. 'sarif' and 'paif' (the Data Pipeline "
+            "Reliability & Quality family's finding format) export findings."
         ),
+    )
+    analyze_parser.add_argument(
+        "--same-as",
+        action="append",
+        default=[],
+        metavar="HOST=ID",
+        help=(
+            "With --output paif: the name a host has in other tools, e.g. "
+            "10.0.0.5=postgres.instance:warehouse (repeatable)."
+        ),
+    )
+    analyze_parser.add_argument(
+        "--fail-on",
+        choices=["critical", "high", "medium", "low", "info", "never"],
+        default="high",
+        help="With --output paif: exit 1 when a finding is at least this severe (default: high).",
     )
     analyze_parser.add_argument(
         "--api-key",
@@ -361,10 +395,14 @@ def handle_dashboard(args) -> int:
 
 def handle_scan(args) -> int:
     """Handle scan command."""
+    problem = _check_paif_args(args)
+    if problem:
+        progress.error(problem)
+        return 2
     progress.section(f"Scanning {args.target}")
 
     if not confirm_authorization(args.target, args):
-        return 1
+        return 2 if args.output == "paif" else 1
 
     config_manager = ConfigManager()
     scan_config = config_manager.config.scan
@@ -411,11 +449,18 @@ def handle_scan(args) -> int:
             f"Discovered {len(scan_result.devices)} devices in {scan_result.scan_duration_seconds:.1f}s"
         )
 
+        if args.output == "paif":
+            return _write_paif(args, scan_result.to_dict())
         if args.output == "json":
             output = scan_result.to_dict()
             result_str = json.dumps(output, indent=2, default=str)
         elif args.output in ("graphml", "d3-json"):
             result_str = render_topology_output(scan_result.topology(), args.output)
+        elif args.output == "sarif":
+            from pynetworkintel.sarif import build_sarif
+
+            sarif = build_sarif([f.to_dict() for f in scan_result.findings])
+            result_str = json.dumps(sarif, indent=2)
         else:
             result_str = format_scan_output(scan_result)
 
@@ -444,6 +489,10 @@ def handle_scan(args) -> int:
 
 def handle_analyze(args) -> int:
     """Handle analyze command."""
+    problem = _check_paif_args(args)
+    if problem:
+        progress.error(problem)
+        return 2
     api_key = getattr(args, "api_key", None) or os.getenv("ANTHROPIC_API_KEY")
     if getattr(args, "offline", False):
         os.environ["PYNETWORKINTEL_OFFLINE"] = "1"
@@ -455,7 +504,7 @@ def handle_analyze(args) -> int:
     progress.section(f"Analyzing {args.target}")
 
     if not confirm_authorization(args.target, args):
-        return 1
+        return 2 if args.output == "paif" else 1
 
     config_manager = ConfigManager()
     scan_config = config_manager.config.scan
@@ -514,6 +563,8 @@ def handle_analyze(args) -> int:
             stats_server.stats.scan_status = "Complete"
             stats_server.stats.current_phase = "Analysis Complete"
 
+        if args.output == "paif":
+            return _write_paif(args, result)
         if args.output == "json":
             result_str = json.dumps(result, indent=2, default=str)
         elif args.output in ("graphml", "d3-json"):
@@ -550,6 +601,38 @@ def handle_analyze(args) -> int:
                 time.sleep(2)
             except KeyboardInterrupt:
                 pass
+
+
+def _check_paif_args(args) -> str | None:
+    """Usage problems with the PAIF flags, as a message (None if fine)."""
+    if args.output != "paif":
+        if getattr(args, "same_as", None):
+            return "--same-as only applies with --output paif"
+        return None
+    from pynetworkintel.paif_report import PaifInputError, parse_same_as
+
+    try:
+        parse_same_as(args.same_as)
+    except PaifInputError as exc:
+        return str(exc)
+    return None
+
+
+def _write_paif(args, result: dict) -> int:
+    """Write a scan/analyze result as PAIF; exit 2 on an unwritable output."""
+    from pynetworkintel import _paif, paif_report
+
+    doc = paif_report.new_document(["pynetworkintel", *sys.argv[1:]], args.target)
+    with _paif.otel_span("pynetworkintel." + args.command, doc):
+        paif_report.add_result(doc, result, paif_report.parse_same_as(args.same_as))
+    try:
+        doc.write(args.output_file)
+    except OSError as exc:
+        progress.error(str(exc))
+        return 2
+    if args.output_file:
+        progress.success(f"PAIF written to {args.output_file}")
+    return paif_report.exit_code(doc, args.fail_on)
 
 
 def render_topology_output(topology, output_format: str) -> str:
@@ -640,8 +723,19 @@ def format_analysis_output(result: dict, show_summary: bool = False) -> str:
 
         if len(findings) > 10:
             output.append(f"\n... and {len(findings) - 10} more findings")
+    elif result.get("coverage_gaps"):
+        output.append("No security issues found in what was checked (see below).")
     else:
         output.append("✓ No security issues found!")
+    gaps = result.get("coverage_gaps") or []
+    if gaps:
+        output.append("")
+        output.append(f"Not checked ({len(gaps)}):")
+        output.extend(
+            f"  - {gap.get('device')} {gap.get('target')}: {gap.get('reason')}" for gap in gaps[:10]
+        )
+        if len(gaps) > 10:
+            output.append(f"  ... and {len(gaps) - 10} more")
 
     if show_summary and "ai_summary" in result:
         output.append("")

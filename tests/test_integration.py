@@ -1,10 +1,7 @@
 """Integration tests for PyNetworkIntel."""
 
-import pytest
-from pynetworkintel.core import Analyzer, Pipeline
-from pynetworkintel.models import (
-    ScanResult, Device, Service, Severity, FindingType
-)
+from pynetworkintel.core import Analyzer
+from pynetworkintel.models import Device, FindingType, ScanResult, Severity
 
 
 class TestAnalyzerIntegration:
@@ -69,7 +66,9 @@ class TestAnalyzerIntegration:
         device2_findings = [f for f in result.findings if "192.168.1.2" in f.device]
 
         assert len(device1_findings) > 0
-        # device2 has secure config so may have fewer findings
+        # device2 has PasswordAuthentication no, so the rule must not fire there
+        assert not [f for f in device2_findings if "password authentication" in f.title.lower()]
+        assert any("password authentication" in f.title.lower() for f in device1_findings)
 
     def test_high_severity_findings_identified(self):
         """Test that high/critical findings are identified."""
@@ -90,4 +89,4 @@ class TestAnalyzerIntegration:
             f for f in result.findings
             if f.severity in (Severity.HIGH, Severity.CRITICAL)
         ]
-        # May or may not have telnet depending on rules
+        assert any("Telnet" in f.title for f in high_severity), [f.title for f in result.findings]
