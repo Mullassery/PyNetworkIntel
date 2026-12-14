@@ -59,6 +59,15 @@ def validate_target(target: str) -> str:
     raise ValueError(f"Invalid target {target!r}: expected an IP address, CIDR range, or hostname")
 
 
+class ScanError(RuntimeError):
+    """The scan could not run, so its result says nothing about the network.
+
+    Raised instead of returning no devices: an empty list would read as
+    "nothing found" to callers (a clean report, or every device gone in the
+    scheduler's change detection).
+    """
+
+
 class NmapScanner:
     """Wrapper around nmap for service discovery."""
 
@@ -88,13 +97,10 @@ class NmapScanner:
         Returns:
             List of discovered devices with service information
         """
-        devices = []
-
         try:
             target = validate_target(target)
         except ValueError as e:
-            logger.error(str(e))
-            return devices
+            raise ScanError(str(e)) from e
 
         effective_timeout = timeout if timeout is not None else self.timeout
 
@@ -111,19 +117,27 @@ class NmapScanner:
             )
 
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=effective_timeout)
+        except FileNotFoundError as e:
+            raise ScanError(
+                f"nmap was not found at {self.nmap_path!r}; install nmap "
+                "(https://nmap.org/download) or put it on PATH"
+            ) from e
+        except subprocess.TimeoutExpired as e:
+            raise ScanError(
+                f"nmap did not finish scanning {target} within {effective_timeout}s; "
+                "raise the scan timeout or scan a smaller range"
+            ) from e
+        except OSError as e:
+            raise ScanError(f"nmap could not be run for {target}: {e}") from e
 
-            if result.returncode not in (0, 1):
-                logger.error(f"nmap scan failed: {result.stderr}")
-                return devices
+        if result.returncode not in (0, 1):
+            detail = (result.stderr or "").strip().splitlines()
+            raise ScanError(
+                f"nmap exited with code {result.returncode} scanning {target}"
+                + (f": {detail[-1]}" if detail else "")
+            )
 
-            devices = self._parse_nmap_xml(result.stdout)
-
-        except subprocess.TimeoutExpired:
-            logger.error(f"nmap scan timeout for {target}")
-        except Exception as e:
-            logger.error(f"nmap scan error: {e}")
-
-        return devices
+        return self._parse_nmap_xml(result.stdout)
 
     def _parse_nmap_xml(self, xml_output: str) -> list[Device]:
         """Parse nmap XML output and extract device information."""

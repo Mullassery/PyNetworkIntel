@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pynetworkintel.discovery.scanner import NmapScanner, validate_target
+from pynetworkintel.discovery.scanner import NmapScanner, ScanError, validate_target
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "nmap_scan_sample.xml"
 
@@ -114,8 +114,7 @@ class TestParseService:
         import xml.etree.ElementTree as ET
 
         port_elem = ET.fromstring(
-            '<port protocol="tcp" portid="not-a-number">'
-            '<state state="open"/></port>'
+            '<port protocol="tcp" portid="not-a-number">' '<state state="open"/></port>'
         )
         with pytest.raises(ValueError):
             scanner._parse_service(port_elem)
@@ -207,9 +206,7 @@ class TestPerRecordErrorIsolation:
         host_31 = next(d for d in devices if d.ip == "192.168.1.31")
         assert {s.port for s in host_31.services} == {22}
 
-    def test_scan_still_returns_valid_devices_when_one_host_is_unparseable(
-        self, scanner
-    ):
+    def test_scan_still_returns_valid_devices_when_one_host_is_unparseable(self, scanner):
         """End-to-end through scan(): previously, a single malformed record
         anywhere in the XML propagated to scan()'s outer except Exception,
         discarding the entire device list for the scan -- not just the bad
@@ -290,9 +287,31 @@ class TestValidateTarget:
 class TestNmapScannerScanIntegration:
     def test_scan_rejects_invalid_target_without_invoking_subprocess(self, scanner):
         with patch("subprocess.run") as mock_run:
-            devices = scanner.scan("--malicious-flag")
-            assert devices == []
+            with pytest.raises(ScanError):
+                scanner.scan("--malicious-flag")
             mock_run.assert_not_called()
+
+    def test_missing_nmap_raises_instead_of_reporting_no_devices(self, scanner):
+        with (
+            patch("subprocess.run", side_effect=FileNotFoundError("nmap")),
+            pytest.raises(ScanError, match="nmap was not found"),
+        ):
+            scanner.scan("127.0.0.1")
+
+    def test_nmap_failure_and_timeout_raise(self, scanner):
+        import subprocess
+
+        failed = MagicMock(returncode=255, stdout="", stderr="Failed to resolve host\n")
+        with (
+            patch("subprocess.run", return_value=failed),
+            pytest.raises(ScanError, match=r"code 255.*Failed to resolve host"),
+        ):
+            scanner.scan("127.0.0.1")
+        with (
+            patch("subprocess.run", side_effect=subprocess.TimeoutExpired("nmap", 5)),
+            pytest.raises(ScanError, match="did not finish"),
+        ):
+            scanner.scan("127.0.0.1")
 
     def test_scan_uses_configured_timeout(self, scanner, sample_xml):
         scanner.timeout = 42

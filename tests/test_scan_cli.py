@@ -66,3 +66,15 @@ def test_missing_nuclei_exits_2_before_scanning(monkeypatch, capsys, tmp_path):
     code, out = _scan(monkeypatch, capsys, "--nuclei", str(Path(tmp_path) / "no-nuclei"))
     assert code == 2 and not called
     assert "was not found" in out.err + out.out
+
+
+def test_scan_without_nmap_exits_2_not_clean(monkeypatch, capsys):
+    from pynetworkintel.discovery.scanner import NmapScanner
+
+    monkeypatch.setattr(NmapScanner, "_check_nmap_available", lambda self: None)
+    monkeypatch.setattr(
+        "subprocess.run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("nmap"))
+    )
+    code, out = _scan(monkeypatch, capsys, "--output", "paif")
+    assert code == 2 and out.out == ""
+    assert "nmap was not found" in out.err + out.out

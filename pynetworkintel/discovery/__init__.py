@@ -1,6 +1,6 @@
 """Device discovery engines."""
 
-from pynetworkintel.discovery.scanner import ARPScanner, DeviceScanner, NmapScanner
+from pynetworkintel.discovery.scanner import ARPScanner, DeviceScanner, NmapScanner, ScanError
 from pynetworkintel.discovery.ssh_config import SSHConfigGrabber
 
 __all__ = [
@@ -10,6 +10,7 @@ __all__ = [
     "NucleiScanner",
     "NucleiUnavailable",
     "SSHConfigGrabber",
+    "ScanError",
     "scan_with_nuclei",
 ]
 

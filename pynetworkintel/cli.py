@@ -13,6 +13,7 @@ from pynetworkintel.core import Pipeline
 from pynetworkintel.dashboard import (
     launch_stats_dashboard,
 )
+from pynetworkintel.discovery.scanner import ScanError
 from pynetworkintel.progress import OutputFormatter, ProgressIndicator
 
 AUTH_ENV_VAR = "PYNETWORKINTEL_I_AM_AUTHORIZED"
@@ -314,6 +315,9 @@ Examples:
 
     try:
         return args.func(args)
+    except ScanError as e:
+        progress.error(f"scan failed: {e}")
+        return 2
     except KeyboardInterrupt:
         progress.error("Scanning interrupted by user")
         return 1
