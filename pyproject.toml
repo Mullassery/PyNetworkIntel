@@ -75,7 +75,7 @@ cloud = [
     "google-cloud-storage>=2.10,<3.0",
 ]
 kubernetes = [
-    "kubernetes>=27.0,<32.0",
+    "kubernetes>=27.0,<37.0",
 ]
 # Lets iot.IoTDeviceDiscovery.discover_mqtt_brokers check whether a broker
 # accepts anonymous sessions and read its $SYS version. Without it, brokers
