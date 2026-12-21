@@ -2,10 +2,19 @@
 
 Discover what's on your network, map how it's connected, and triage vulnerabilities — a pure-Python wrapper around `nmap`, SSH config grabs, rule checks, and live NVD lookups.
 
-[![Tests](../PyNetworkIntel/actions/workflows/tests.yml/badge.svg)](../PyNetworkIntel/actions/workflows/tests.yml)
-[![PyPI](https://img.shields.io/pypi/v/pynetworkintel)](https://pypi.org/project/pynetworkintel/)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue)](https://www.python.org)
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+<!-- badges:start -->
+[![PyPI Version](https://img.shields.io/pypi/v/pynetworkintel?logo=pypi&logoColor=white)](https://pypi.org/project/pynetworkintel/)
+[![PyPI Downloads](https://img.shields.io/pypi/dm/pynetworkintel?label=downloads%2Fmonth&logo=pypi&logoColor=white)](https://pypistats.org/packages/pynetworkintel)
+[![Python Versions](https://img.shields.io/pypi/pyversions/pynetworkintel?logo=python&logoColor=white)](https://pypi.org/project/pynetworkintel/)
+[![License](https://img.shields.io/github/license/Mullassery/PyNetworkIntel)](https://github.com/Mullassery/PyNetworkIntel/blob/main/LICENSE)
+
+[![CI](https://github.com/Mullassery/PyNetworkIntel/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/Mullassery/PyNetworkIntel/actions/workflows/tests.yml)
+
+[![GitHub Stars](https://img.shields.io/github/stars/Mullassery/PyNetworkIntel?style=social)](https://github.com/Mullassery/PyNetworkIntel/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/Mullassery/PyNetworkIntel?style=social)](https://github.com/Mullassery/PyNetworkIntel/forks)
+[![Last Commit](https://img.shields.io/github/last-commit/Mullassery/PyNetworkIntel)](https://github.com/Mullassery/PyNetworkIntel/commits/main)
+[![Open Issues](https://img.shields.io/github/issues/Mullassery/PyNetworkIntel)](https://github.com/Mullassery/PyNetworkIntel/issues)
+<!-- badges:end -->
 
 > **Before you scan anything:** this tool actively probes network hosts. Only
 > scan networks and devices you own or have explicit written permission to test.
