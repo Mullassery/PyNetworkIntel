@@ -166,6 +166,21 @@ from the distributed package. See [docs/internal/ROADMAP_HONEST.md](docs/interna
 current honest status and [CLAUDE.md](CLAUDE.md) for an accurate architecture
 description.
 
+## What is tested
+
+**Well**: automated tests run the real code, including failures, against the real database or service it needs. **Partly**: only some paths are tested, or a local stand-in replaces the outside service. **No**: no automated test runs it. Try anything not marked **Well** with your own setup before you rely on it.
+
+| Area | Tested | How | Not tested |
+|---|---|---|---|
+| Topology, rules, CVE matching, database | **Well** | Python tests | No known gap |
+| Reports, SARIF, comparison of scans | **Well** | Python tests | No known gap |
+| Finding devices with nmap | **Partly** | Saved nmap output | A real network |
+| Cloud and Kubernetes | **Partly** | The real libraries, with stand-in replies | Real accounts and clusters |
+| IoT, compliance, SIEM | **Partly** | Unit tests | Real devices and systems |
+| Alerts, scheduler, SSH, model summary | **Partly** | A small part of the code | Sending real alerts, long runs |
+
+Last checked: 2026-12-23.
+
 ## Installation
 
 ```bash
