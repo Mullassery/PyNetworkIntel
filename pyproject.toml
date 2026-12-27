@@ -8,9 +8,7 @@ version = "1.10.0"
 description = "AI-powered network intelligence and vulnerability discovery platform"
 readme = "README.md"
 license = "Apache-2.0"
-authors = [
-    {name = "Georgi Mullassery", email = "mullassery@gmail.com"}
-]
+authors = [{ name = "Georgi Mammen Mullassery", email = "mullassery@gmail.com" }]
 keywords = [
     "network",
     "security",
