@@ -239,7 +239,7 @@ Bare `except:` swallows everything including `KeyboardInterrupt` and
 correct specific exception type(s) to catch - not a mechanical fix, hence
 deferred rather than done in this pass.
 
-### 2.5 `paramiko` 3.5.1 has an open security advisory with no fix yet
+### 2.5 `paramiko` 3.5.1 security advisory (`pyproject.toml` now requires `paramiko>=4.0.0`; 4.0.0 itself is still affected)
 
 `pip-audit` flags `paramiko` 3.5.1 (the version this repo's
 `paramiko>=3.0,<4.0` bound resolves to) for **PYSEC-2026-2858**

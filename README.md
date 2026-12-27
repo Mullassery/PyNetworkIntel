@@ -318,7 +318,7 @@ See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
 - [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md),
   [SECURITY.md](SECURITY.md).
 
-`docs/ARCHITECTURE.md`, `docs/PRODUCT_VISION.md`, and `docs/ROADMAP.md` are
+`docs/ARCHITECTURE.md` and `docs/PRODUCT_VISION.md` are
 stale/placeholder documents from earlier planning, each carrying an in-file
 banner saying so — refer to `CLAUDE.md` and `docs/internal/ROADMAP_HONEST.md` instead.
 
